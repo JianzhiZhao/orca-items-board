@@ -1,7 +1,7 @@
 // The wide board and its floating box, drawn into any Document: Orca's editor frame at run time,
 // happy-dom in tests. It knows nothing of Orca; editor/board.ts feeds it snapshots and details.
 import { htmlLang, langOf, relativeTime as relative, translator, type MessageKey, type Translate } from '../src/i18n'
-import { RECORD_PREFIX, type AnswerInput, type BoardItem, type BoardSnapshot, type Decision, type ItemDetail, type ItemEvent, type ItemLink, type ItemStatus, type PendingReply } from '../src/protocol'
+import { RECORD_PREFIX, type AnswerInput, type BoardItem, type BoardSnapshot, type Decision, type ItemDetail, type ItemEvent, type ItemLink, type ItemStatus, type OutboxEntry } from '../src/protocol'
 import {
   ALL,
   buildRequests,
@@ -33,12 +33,12 @@ export type BoardViewDeps = {
   openBot?: (item: BoardItem) => Promise<{ via: 'workspace' | 'link' | 'item' }>
   /** Sends the owner's answer from the box. Only used while the answer-in-place UI is on. Local
    *  fork: answers what the bot is asked to record (`quote`). */
-  answer?: (item: BoardItem, input: AnswerInput) => Promise<{ quote?: string } | void>
+  answer?: (item: BoardItem, input: AnswerInput & { bot?: string; quote?: string; fileNames?: string[] }) => Promise<OutboxEntry | { quote?: string } | void>
+  /** Local fork: sends a reply that wasn't sent again, through the worker's outbox (same id). */
+  retry?: (id: string) => Promise<OutboxEntry | void>
   /** Local fork: uploads a file picked with the comment box's "+"; answers its id for `files`. */
   attach?: (file: File) => Promise<string>
-  /** Local fork: replies sent but not yet recorded on their item, kept in the plugin's storage. */
-  pending?: { load(): Promise<PendingReply[]>; save(list: PendingReply[]): Promise<unknown> }
-  /** Local fork: after a send (sent or refused), so the board reads the item again. */
+  /** Local fork: after a reply was sent or not sent, so the board reads the item again. */
   afterSend?: () => void
   /** Local fork: a new id per send (tests pass a fixed one). */
   newId?: () => string
@@ -248,7 +248,14 @@ button { font: inherit; color: inherit; }
 .qa-status.err, .footnote.result.err { color: var(--orca-destructive); font-weight: 600; }
 .qa-status.busy, .footnote.result.busy { color: var(--orca-foreground); }
 .qa.answered .tag.done { font-size: 10px; color: var(--st-done); border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; font-weight: 600; }
-.ev.pending { border-style: dashed; opacity: .85; }
+.ev.outbox.queued, .ev.outbox.sending { border-style: dashed; opacity: .85; }
+.ev.outbox.failed { border-color: var(--orca-destructive); }
+.ob-status { margin-top: 4px; font-size: 11px; color: var(--orca-muted-foreground); }
+.ob-status.ok { color: var(--st-done); }
+.ob-status.err { color: var(--orca-destructive); font-weight: 600; }
+.ob-status .retry { margin-left: 6px; font-weight: 600; }
+.outbox-count { margin-right: 10px; font-weight: 600; }
+.outbox-count[hidden] { display: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chips[hidden] { display: none; }
 .chip-file { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; background: var(--orca-muted); border: 1px solid var(--orca-border); border-radius: 6px; padding: 2px 4px 2px 8px; max-width: 100%; }
@@ -390,6 +397,8 @@ function sameItem(a: BoardItem, b: BoardItem): boolean {
 
 export type BoardView = {
   update(snapshot: BoardSnapshot): void
+  /** Local fork: the worker's outbox as it is now (its replies' cards). */
+  setOutbox(entries: readonly OutboxEntry[]): void
   /** A whole-board failure, shown in the toolbar; the last good board stays. */
   fail(message: string): void
   /** Re-renders the "Updated N ago" label. */
@@ -579,27 +588,18 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
    *  minutes are taken as a repeat and not sent. */
   const lastSent = new Map<number, { text: string; at: number }>()
   const REPEAT_MS = 2 * 60 * 1000
-  /** Local fork: replies sent but not yet on their item's history (the "You (sent…)" cards). */
-  let pendingReplies: PendingReply[] = []
-  const PENDING_MAX = 50
-  const PENDING_DAYS = 7
-  void deps.pending
-    ?.load()
-    .then((list) => {
-      pendingReplies = Array.isArray(list) ? list.filter((entry) => entry && typeof entry.quote === 'string') : []
-      if (current && !scrim.hidden) {
-        main.querySelector('.tl')?.replaceWith(renderTimeline(current))
-      }
-    })
-    .catch(() => undefined)
-  const savePending = (): void => {
-    pendingReplies = pendingReplies.filter((entry) => now() - entry.at < PENDING_DAYS * 86_400_000).slice(-PENDING_MAX)
-    void deps.pending?.save(pendingReplies)?.catch?.(() => undefined)
+  /** Local fork: replies from the box, as cards at the end of their item's activity. The worker's
+   *  outbox is the truth; a card made here shows at once, before the worker has it. */
+  type Card = OutboxEntry & {
+    local?: { item: BoardItem; input: AnswerInput; files: File[]; pickKey: string | null; queued: boolean; seen: boolean }
   }
-  /** Local fork: per item, the reply last sent with a press ("decision:reply"), drawn pressed. */
+  const outbox = new Map<string, Card>()
+  const busy = (card: OutboxEntry): boolean => card.state === 'queued' || card.state === 'sending'
+  const outboxCountLine = el('span', 'outbox-count')
+  outboxCountLine.hidden = true
+  toolbarRight.prepend(outboxCountLine)
+  /** Local fork: per item, the reply last pressed ("decision:reply"), drawn pressed. */
   const sentPick = new Map<number, string>()
-  /** A message to a bot is on its way: presses and Send wait. */
-  let sending = false
   const answerInPlace = (): boolean => !!deps.answer && (snapshot?.answer.available === true || deps.answerPreview === true)
   let detailToken = 0
   let edits: RequestEdits = deps.edits ?? NO_EDITS
@@ -1544,7 +1544,7 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
         option.dataset.key = key
         option.title = t('replyWith', { bot: item.bot.name })
         option.setAttribute('aria-pressed', sentKey === key ? 'true' : 'false')
-        option.disabled = sending || sentKey !== undefined
+        option.disabled = sentKey !== undefined
         option.append(el('span', 'n', String(ordinal)), el('span', undefined, reply.label))
         if (reply.recommended) {
           option.append(el('span', 'tag', t('recommended')))
@@ -1562,15 +1562,17 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     }
     const status = el('div', 'qa-status')
     status.setAttribute('role', 'status')
-    const draft = draftOf(item)
     if (sentKey !== undefined) {
       const [d, r] = sentKey.split(':').map(Number)
       const label = decisions.find((decision) => decision.index === d)?.replies.find((reply) => reply.index === r)?.label ?? ''
-      status.className = 'qa-status ok'
-      status.textContent = t('sentPick', { bot: item.bot.name, label })
-    } else if (draft.error && draft.error.startsWith('pick:')) {
-      status.className = 'qa-status err'
-      status.textContent = draft.error.slice(5)
+      const card = [...outbox.values()].reverse().find((entry) => entry.number === item.number && entry.local?.pickKey === sentKey)
+      if (card && busy(card)) {
+        status.className = 'qa-status busy'
+        status.textContent = t('outboxSending')
+      } else {
+        status.className = 'qa-status ok'
+        status.textContent = t('sentPick', { bot: item.bot.name, label })
+      }
     }
     wrap.append(status)
     return wrap
@@ -1710,31 +1712,8 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
       card.append(avatar(item.bot.name), qBody)
       timeline.append(card)
     }
-    // Replies sent from here that the bot hasn't recorded on the item yet.
-    if (cached) {
-      const recorded = events.filter((event) => event.actor.kind === 'bot' && (event.text ?? '').includes(RECORD_PREFIX))
-      const squash = (text: string): string => text.replace(/\s+/g, '')
-      const before = pendingReplies.length
-      pendingReplies = pendingReplies.filter(
-        (entry) =>
-          entry.number !== item.number ||
-          !recorded.some((event) => event.at >= entry.at - 60_000 && squash(event.text ?? '').includes(squash(entry.quote).slice(0, 40)))
-      )
-      if (pendingReplies.length !== before) {
-        savePending()
-      }
-    }
-    for (const entry of pendingReplies.filter((reply) => reply.number === item.number)) {
-      const card = el('div', 'ev owner pending')
-      const pBody = el('div', 'ev-b')
-      const top = el('div', 'ev-h')
-      const line = el('span', 'line')
-      line.append(el('b', 'who', t('pendingWho', { bot: entry.bot })))
-      top.append(line, el('span', 'when', when(entry.at)))
-      pBody.append(top, markdown(entry.quote))
-      card.append(avatar(t('you'), true), pBody)
-      timeline.append(card)
-    }
+    // Replies from the box: sending, sent and not yet recorded by the bot, or not sent.
+    timeline.append(...outboxCards(item, cached ? events : null))
     return timeline
   }
 
@@ -1863,11 +1842,12 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     }
   }
 
-  /** Local fork: sends the owner's reply (a pressed reply, or the comment box's text and files) to
-   *  the bot. One send at a time: presses, Send and the box wait while one is under way. The screen
-   *  changes at once (locked, "Sending to …"); only the outcome waits for the worker. */
+  /** Local fork: the owner's reply (a pressed reply, or the comment box's words and files) is taken
+   *  at once: its card goes to the end of the activity marked "Sending…", the box empties and is
+   *  ready for the next words, and the box may be closed. The worker's outbox sends in the
+   *  background; the card follows it (sent, not sent with Retry). */
   function sendAnswer(item: BoardItem, picks: AnswerInput['picks'], text: string, pickKey: string | null, pickLabel = ''): void {
-    if (!deps.answer || sending) {
+    if (!deps.answer) {
       return
     }
     const draft = draftOf(item)
@@ -1878,95 +1858,246 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
       renderFoot(item)
       return
     }
-    sending = true
+    const id = newId()
+    const input: AnswerInput = { number: item.number, questionId: item.question?.eventId ?? null, picks, text, requestId: id }
+    const quote = [pickLabel, text].filter(Boolean).join('\n') || files.map((file) => file.name).join('、')
+    const card: Card = {
+      id,
+      number: item.number,
+      bot: item.bot.name,
+      quote,
+      at: now(),
+      state: 'queued',
+      ...(files.length ? { files: files.map((file) => file.name) } : {}),
+      local: { item, input, files, pickKey, queued: false, seen: false }
+    }
+    outbox.set(id, card)
     draft.error = null
-    // A retry of the same words keeps the id: if the first try did go out, the worker won't repeat it.
-    draft.requestId ??= newId()
-    const requestId = draft.requestId
-    const typing = !!composer && doc.activeElement === composer.free
-    const status = (words: string, kind: 'busy' | 'err' | 'ok'): void => {
-      const box = composer && foot.contains(composer.result) ? composer.result : null
-      if (box) {
-        box.className = `footnote result ${kind}`
-        box.textContent = words
-      }
-      const qa = pickKey ? float.querySelector<HTMLElement>('.qa-status') : null
-      if (qa) {
-        qa.className = `qa-status ${kind}`
-        qa.textContent = words
+    if (pickKey) {
+      sentPick.set(item.number, pickKey)
+    } else {
+      draft.text = ''
+      draft.files = []
+      draft.requestId = null
+      lastSent.set(item.number, { text, at: now() })
+      if (composer?.item?.number === item.number) {
+        composer.free.value = ''
       }
     }
-    // Locked in place, now: no redraw of the history, no wait for the worker.
+    // On screen now: the card, the replies pressed, the box empty. Nothing waits for the worker.
     if (current?.number === item.number && !scrim.hidden) {
-      for (const option of Array.from(float.querySelectorAll<HTMLButtonElement>('.qa .opt'))) {
-        option.disabled = true
-        if (pickKey && option.dataset.key === pickKey) {
-          option.setAttribute('aria-pressed', 'true')
+      renderFoot(item)
+      if (pickKey) {
+        for (const option of Array.from(float.querySelectorAll<HTMLButtonElement>('.qa .opt'))) {
+          option.disabled = true
+          option.setAttribute('aria-pressed', option.dataset.key === pickKey ? 'true' : 'false')
+        }
+        const qa = float.querySelector<HTMLElement>('.qa-status')
+        if (qa) {
+          qa.className = 'qa-status busy'
+          qa.textContent = t('outboxSending')
         }
       }
-      renderFoot(item)
+      refreshOutboxCards()
     }
-    status(files.length ? t('uploading') : t('sendingTo', { bot: item.bot.name }), 'busy')
-    const redraw = (): void => {
-      if (current?.number === item.number && !scrim.hidden) {
-        renderFoot(item)
-        main.querySelector('.tl')?.replaceWith(renderTimeline(item))
-      }
-    }
+    renderOutboxCount()
+    deliver(card)
+  }
+
+  /** Hands a card's reply to the worker's outbox: its files first, then the reply. */
+  function deliver(card: Card): void {
+    const local = card.local!
     void (async () => {
       const ids: string[] = []
-      for (const file of files) {
+      for (const file of local.files) {
         ids.push(await deps.attach!(file))
       }
-      if (files.length) {
-        status(t('sendingTo', { bot: item.bot.name }), 'busy')
-      }
-      return deps.answer!(item, {
-        number: item.number,
-        questionId: item.question?.eventId ?? null,
-        picks,
-        text,
-        requestId,
-        ...(ids.length ? { files: ids } : {})
+      return deps.answer!(local.item, {
+        ...local.input,
+        ...(ids.length ? { files: ids } : {}),
+        bot: card.bot,
+        quote: card.quote,
+        ...(local.files.length ? { fileNames: local.files.map((file) => file.name) } : {})
       })
     })().then(
-      (result) => {
-        sending = false
-        draft.sent = true
-        draft.requestId = null
-        if (pickKey) {
-          sentPick.set(item.number, pickKey)
+      (entry) => {
+        local.queued = true
+        if (local.seen) {
+          // The outbox already told the board where it is.
+          return
+        }
+        if (entry && typeof entry === 'object' && typeof (entry as OutboxEntry).state === 'string') {
+          mergeCards([entry as OutboxEntry])
         } else {
-          draft.text = ''
-          draft.files = []
-          if (composer?.item?.number === item.number) {
-            composer.free.value = ''
-          }
-          lastSent.set(item.number, { text, at: now() })
+          // No outbox behind it (preview): taken as sent.
+          mergeCards([{ ...cardOf_(card), state: 'sent', doneAt: now() }])
         }
-        const quote = (result && typeof result.quote === 'string' && result.quote) || [pickLabel, text].filter(Boolean).join('\n') || files.map((file) => file.name).join('、')
-        pendingReplies.push({ id: requestId, number: item.number, bot: item.bot.name, quote, at: now() })
-        savePending()
-        redraw()
-        if (typing && composer && current?.number === item.number) {
-          composer.free.focus()
-        }
-        deps.afterSend?.()
       },
       (error: unknown) => {
-        // The owner's words and files stay in the box, to send again (with the same id).
-        sending = false
-        const words = t('sendFailed', { error: error instanceof Error ? error.message : String(error) })
-        draft.error = pickKey ? `pick:${words}` : words
-        redraw()
-        status(words, 'err')
-        if (typing && composer && current?.number === item.number) {
-          composer.free.focus()
-        }
-        // A refusal may mean the item moved on: the board reads it again.
-        deps.afterSend?.()
+        mergeCards([{ ...cardOf_(card), state: 'failed', error: error instanceof Error ? error.message : String(error), doneAt: now() }])
       }
     )
+  }
+
+  /** A card without what only this board keeps. */
+  function cardOf_(card: Card): OutboxEntry {
+    const { local: _local, ...entry } = card
+    return entry
+  }
+
+  /** Cards as the outbox says they are now; a change redraws only the cards and the count. */
+  function mergeCards(entries: readonly OutboxEntry[], fromOutbox = false): void {
+    let changed = false
+    let settled = false
+    let questions = false
+    for (const entry of entries) {
+      if (!entry || typeof entry.id !== 'string') {
+        continue
+      }
+      const before = outbox.get(entry.id)
+      if (before && JSON.stringify(cardOf_(before)) === JSON.stringify(entry)) {
+        if (fromOutbox && before.local) {
+          before.local.seen = true
+        }
+        continue
+      }
+      const card: Card = { ...entry, ...(before?.local ? { local: before.local } : {}) }
+      if (fromOutbox && card.local) {
+        card.local.seen = true
+        card.local.queued = true
+      }
+      outbox.set(entry.id, card)
+      changed = true
+      const wasBusy = !before || before.state === 'queued' || before.state === 'sending'
+      if (wasBusy && !busy(card)) {
+        settled = true
+      }
+      const pickKey = card.local?.pickKey
+      if (pickKey && sentPick.get(card.number) === pickKey && (card.state === 'failed' || card.state === 'stale' || card.state === 'sent')) {
+        if (card.state !== 'sent') {
+          // Not sent: the replies can be pressed again.
+          sentPick.delete(card.number)
+        }
+        questions = true
+      }
+    }
+    if (!changed) {
+      return
+    }
+    if (questions && current && !scrim.hidden) {
+      main.querySelector('.tl')?.replaceWith(renderTimeline(current))
+    } else {
+      refreshOutboxCards()
+    }
+    renderOutboxCount()
+    if (settled) {
+      deps.afterSend?.()
+    }
+  }
+
+  /** Sends a card that wasn't sent again: through the outbox (same id), or from here if the outbox
+   *  never had it. */
+  function retryCard(card: Card): void {
+    if (card.local?.pickKey) {
+      sentPick.set(card.number, card.local.pickKey)
+    }
+    if (card.local && !card.local.queued) {
+      outbox.set(card.id, { ...card, state: 'queued', error: undefined, doneAt: undefined } as Card)
+      refreshOutboxCards()
+      renderOutboxCount()
+      deliver(outbox.get(card.id)!)
+      return
+    }
+    if (!deps.retry) {
+      return
+    }
+    const waiting: Card = { ...card, state: 'queued' }
+    delete waiting.error
+    delete waiting.doneAt
+    outbox.set(card.id, waiting)
+    refreshOutboxCards()
+    renderOutboxCount()
+    deps.retry(card.id).then(
+      (entry) => entry && mergeCards([entry]),
+      (error: unknown) => mergeCards([{ ...cardOf_(card), state: 'failed', error: error instanceof Error ? error.message : String(error), doneAt: now() }])
+    )
+  }
+
+  /** One reply's card: the owner's words, its files, and where it is. */
+  function cardRow(card: Card): HTMLElement {
+    const row = el('div', `ev owner outbox ${card.state}`)
+    row.dataset.id = card.id
+    const cBody = el('div', 'ev-b')
+    const top = el('div', 'ev-h')
+    const line = el('span', 'line')
+    line.append(el('b', 'who', t('you')))
+    top.append(line, el('span', 'when', when(card.at)))
+    cBody.append(top, markdown(card.quote))
+    if (card.files?.length && card.quote !== card.files.join('、')) {
+      cBody.append(el('div', 'note', `${t('attach')}: ${card.files.join('、')}`))
+    }
+    const status = el('div', 'ob-status')
+    status.setAttribute('role', 'status')
+    if (busy(card)) {
+      status.className = 'ob-status busy'
+      status.textContent = t('outboxSending')
+    } else if (card.state === 'sent') {
+      status.className = 'ob-status ok'
+      status.textContent = t('outboxSent', { bot: card.bot })
+    } else if (card.state === 'stale') {
+      status.className = 'ob-status warn'
+      status.textContent = t('outboxStale')
+    } else {
+      status.className = 'ob-status err'
+      status.textContent = t('outboxFailed', { error: card.error === 'interrupted' ? t('sendInterrupted') : hideIds(card.error ?? '') })
+      const again = el('button', 'tbtn retry', t('retry'))
+      again.type = 'button'
+      again.addEventListener('click', (event) => {
+        event.stopPropagation()
+        retryCard(card)
+      })
+      status.append(' ', again)
+    }
+    cBody.append(status)
+    row.append(avatar(t('you'), true), cBody)
+    return row
+  }
+
+  /** The cards for an item, oldest first; a sent one goes once the bot has recorded it. */
+  function outboxCards(item: BoardItem, events: readonly ItemEvent[] | null): HTMLElement[] {
+    const recorded = (events ?? []).filter((event) => event.actor.kind === 'bot' && (event.text ?? '').includes(RECORD_PREFIX))
+    const squash = (text: string): string => text.replace(/\s+/g, '')
+    return [...outbox.values()]
+      .filter((card) => card.number === item.number)
+      .sort((a, b) => a.at - b.at)
+      .filter(
+        (card) =>
+          card.state !== 'sent' ||
+          !recorded.some((event) => event.at >= card.at - 60_000 && squash(event.text ?? '').includes(squash(card.quote).slice(0, 40)))
+      )
+      .map(cardRow)
+  }
+
+  /** Redraws the open box's cards in place (nothing else in the activity). */
+  function refreshOutboxCards(): void {
+    if (!current || scrim.hidden) {
+      return
+    }
+    const timeline = main.querySelector('.tl')
+    if (!timeline) {
+      return
+    }
+    for (const node of Array.from(timeline.querySelectorAll('.ev.outbox'))) {
+      node.remove()
+    }
+    timeline.append(...outboxCards(current, detailOf.get(current.number)?.value.events ?? null))
+  }
+
+  /** "n sending" at the top of the board while replies are on their way. */
+  function renderOutboxCount(): void {
+    const n = [...outbox.values()].filter(busy).length
+    outboxCountLine.textContent = n > 0 ? t('outboxCount', { n }) : ''
+    outboxCountLine.hidden = n === 0
   }
 
   /** The comment box's item, while the box shows one. */
@@ -2072,7 +2203,7 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
 
   function ready(item: BoardItem): boolean {
     const draft = draftOf(item)
-    return !sending && (draft.text.trim() !== '' || draft.files.length > 0)
+    return draft.text.trim() !== '' || draft.files.length > 0
   }
 
   /** Brings the kept comment box up to date for `item`: its words only when the item changed. */
@@ -2083,15 +2214,11 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
       c.free.value = draft.text
     }
     c.item = item
-    c.free.disabled = sending
     c.send.disabled = !ready(item)
     const sendWords = t('sendTo', { bot: item.bot.name })
     if (c.send.title !== sendWords) {
       c.send.title = sendWords
       c.send.setAttribute('aria-label', sendWords)
-    }
-    if (c.plus) {
-      c.plus.disabled = sending
     }
     c.chips.replaceChildren(
       ...draft.files.map((file, index) => {
@@ -2099,7 +2226,6 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
         const remove = el('button', 'chip-x', '×')
         remove.type = 'button'
         remove.setAttribute('aria-label', t('removeFile', { name: file.name }))
-        remove.disabled = sending
         remove.addEventListener('click', (event) => {
           event.stopPropagation()
           draft.files.splice(index, 1)
@@ -2111,18 +2237,12 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
       })
     )
     c.chips.hidden = draft.files.length === 0
-    if (sending) {
-      c.result.className = 'footnote result busy'
-      c.result.textContent = t('sendingTo', { bot: item.bot.name })
-    } else if (draft.error && !draft.error.startsWith('pick:')) {
+    if (draft.error) {
       c.result.className = 'footnote result err'
       c.result.textContent = draft.error
     } else if (draft.files.length > 0) {
       c.result.className = 'footnote result'
       c.result.textContent = t('attachedN', { n: draft.files.length })
-    } else if (draft.sent) {
-      c.result.className = 'footnote result'
-      c.result.replaceChildren(el('span', 'sent', t('sent', { bot: item.bot.name })))
     } else {
       c.result.className = 'footnote result'
       c.result.textContent = ''
@@ -2387,6 +2507,9 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
           }
         }
       }
+    },
+    setOutbox(entries) {
+      mergeCards(entries, true)
     },
     fail(message) {
       errorLine.dataset.fail = '1'

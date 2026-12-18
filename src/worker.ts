@@ -20,11 +20,12 @@ import {
 } from './board-file'
 import { sendAnswer, sendFromOwnTerminal } from './answer'
 import { AttachmentStore } from './attachments'
+import { Outbox, type SendOutcome } from './outbox'
 import { cliRunner, openWithOs, resolveOrca } from './cli'
 import { botItemUrl } from './links'
 import { langOf, translator, type Lang } from './i18n'
 import { hideIds } from './requests'
-import type { BoardItem, BoardSnapshot, ItemDetail } from './protocol'
+import type { AnswerInput, BoardItem, BoardSnapshot, ItemDetail } from './protocol'
 
 /** A read that ended less than this long ago answers a board that isn't forcing a read. One read
  *  takes several seconds of CLI calls, so the status bar's poll and each open board's poll share
@@ -360,8 +361,6 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Local fork: the box's reply goes to the item's bot as a message. The body is written to a file
   // in the board's own folder (removed after) and passed with --body-file.
-  /** One send at a time, so two sends never make two sending terminals. */
-  let sendQueue: Promise<unknown> = Promise.resolve()
   /** The board folder, as the setting says now. */
   async function boardFolder(): Promise<string> {
     const configured = await orca.settings.get('boardFolder').catch(() => undefined)
@@ -393,77 +392,87 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  /** Sends already made (or under way) by request id: a repeat of one is never sent twice. */
-  const answered = new Map<string, { at: number; value: Promise<{ bot: string; quote: string }> }>()
-  const ANSWERED_MS = 15 * 60 * 1000
+  // Local fork: the box's replies go into the outbox and are answered at once; the outbox sends them
+  // in order, in the background (each send is a CLI call of a few seconds). The body is written to a
+  // file in the board's own folder (removed after) and passed with --body-file.
+  async function sendOne(input: AnswerInput): Promise<SendOutcome> {
+    const number = input.number
+    const started = Date.now()
+    const run = await runner()
+    // The board's last read, without waiting for one under way.
+    const known = lastBoard?.value ?? null
+    const botNames = new Map((known?.bots ?? []).map((bot) => [bot.id, bot.name]))
+    const picking = (input.picks?.length ?? 0) > 0
+    const row = known?.items.find((entry) => entry.number === number) ?? null
+    // A pressed reply is checked against the item as it is now (a question answered meanwhile is not
+    // sent); a comment only needs the item's bot and title, which the board already has.
+    const [item, place] = await Promise.all([
+      picking || !row ? loadItemDetail(run, number, botNames).then((detail) => detail.item) : Promise.resolve(row),
+      boardWorkspace(run)
+    ])
+    if (picking && (item.status !== 'needs_you' || (item.question?.eventId ?? null) !== (input.questionId ?? null))) {
+      orca.log(`reply on item ${number} not sent: its question was answered meanwhile (${item.status})`)
+      return { sent: false, stale: t('questionGone', { n: number, status: t(`st_${item.status}` as Parameters<typeof t>[0]) }) }
+    }
+    filesFolder = join(place.folder, '.replies', 'files')
+    const files = attachments.files(input.files)
+    // The CLI sends only from a terminal: the plugin's own, in the board's folder workspace. The
+    // saved one is used as it is; a new one is made only when a send is refused for it.
+    const message = await sendFromOwnTerminal(
+      run,
+      orca.storage,
+      place.workspaceId,
+      (from) => sendAnswer(run, join(place.folder, '.replies'), item, input, from, files),
+      (line) => orca.log(line)
+    )
+    orca.log(`sent a reply on item ${number} to ${item.bot.name}${files.length ? ` with ${files.length} file(s)` : ''} in ${Date.now() - started} ms`)
+    return { sent: true, bot: item.bot.name, quote: message.quote }
+  }
 
-  // Local fork: the box's reply goes to the item's bot as a message. The body is written to a file
-  // in the board's own folder (removed after) and passed with --body-file.
-  orca.panels.handle('item.answer', async (input) => {
-    const number = input?.number
-    if (!Number.isSafeInteger(number) || number <= 0) {
-      throw new CliError('item.answer takes a positive item number', 'invalid_argument')
-    }
-    const requestId = typeof input.requestId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(input.requestId) ? input.requestId : null
-    for (const [id, entry] of answered) {
-      if (Date.now() - entry.at > ANSWERED_MS) {
-        answered.delete(id)
+  const outbox = new Outbox({
+    store: orca.storage,
+    send: async (entry) => {
+      try {
+        return await sendOne(entry.input)
+      } catch (error) {
+        orca.log(`reply on item ${entry.number} failed: ${error instanceof Error ? `${(error as { code?: string }).code ?? ''} ${error.message}` : String(error)}`)
+        throw error
       }
-    }
-    const earlier = requestId ? answered.get(requestId) : undefined
-    if (earlier) {
-      orca.log(`item ${number}: reply ${requestId} was already sent; not sending it again`)
-      return { ...(await earlier.value), duplicate: true }
-    }
-    const value = (async () => {
-      const started = Date.now()
-      const run = await runner()
-      // The board's last read, without waiting for one under way.
-      const known = lastBoard?.value ?? null
-      const botNames = new Map((known?.bots ?? []).map((bot) => [bot.id, bot.name]))
-      const picking = (input.picks?.length ?? 0) > 0
-      const row = known?.items.find((entry) => entry.number === number) ?? null
-      // A pressed reply is checked against the item as it is now (a question answered meanwhile is
-      // refused); a comment only needs the item's bot and title, which the board already has.
-      const [item, place] = await Promise.all([
-        picking || !row ? loadItemDetail(run, number, botNames).then((detail) => detail.item) : Promise.resolve(row),
-        boardWorkspace(run)
-      ])
-      if (picking && (item.status !== 'needs_you' || (item.question?.eventId ?? null) !== (input.questionId ?? null))) {
-        throw new CliError(t('questionGone', { n: number, status: t(`st_${item.status}` as Parameters<typeof t>[0]) }), 'stale_question')
-      }
-      filesFolder = join(place.folder, '.replies', 'files')
-      const files = attachments.files(input.files)
-      // The CLI sends only from a terminal: the plugin's own, in the board's folder workspace. The
-      // saved one is used as it is; a new one is made only when a send is refused for it.
-      const send = sendQueue.then(() =>
-        sendFromOwnTerminal(
-          run,
-          orca.storage,
-          place.workspaceId,
-          (from) => sendAnswer(run, join(place.folder, '.replies'), item, input, from, files),
-          (line) => orca.log(line)
-        )
-      )
-      sendQueue = send.catch(() => undefined)
-      const message = await send
-      for (const id of input.files ?? []) {
+    },
+    settled: (entry) => {
+      for (const id of entry.input.files ?? []) {
         attachments.drop(id)
       }
-      orca.log(`sent a reply on item ${number} to ${item.bot.name}${files.length ? ` with ${files.length} file(s)` : ''} in ${Date.now() - started} ms`)
-      return { bot: item.bot.name, quote: message.quote }
-    })()
-    if (requestId) {
-      answered.set(requestId, { at: Date.now(), value })
-      // A failed send may be tried again with the same id.
-      value.catch(() => answered.delete(requestId))
+    },
+    onChange: (entries) => orca.panels.post('replies.changed', { entries }),
+    log: (line) => orca.log(line),
+    interrupted: 'interrupted'
+  })
+
+  orca.panels.handle('reply.enqueue', async (input) => {
+    const number = input?.number
+    if (!Number.isSafeInteger(number) || number <= 0) {
+      throw new CliError('reply.enqueue takes a positive item number', 'invalid_argument')
     }
-    try {
-      return await value
-    } catch (error) {
-      orca.log(`reply on item ${number} failed: ${error instanceof Error ? `${(error as { code?: string }).code ?? ''} ${error.message}` : String(error)}`)
-      throw error
-    }
+    const text = (s: unknown, max: number): string => (typeof s === 'string' ? s.slice(0, max) : '')
+    const { bot, quote, fileNames, ...answer } = input
+    const names = Array.isArray(fileNames) ? fileNames.filter((name): name is string => typeof name === 'string').slice(0, 10).map((name) => name.slice(0, 200)) : []
+    const entry = await outbox.enqueue(answer, {
+      bot: text(bot, 200) || '?',
+      quote: text(quote, 20_000) || (typeof answer.text === 'string' ? answer.text.slice(0, 20_000) : ''),
+      files: names
+    })
+    orca.log(`queued reply ${entry.id} on item ${number}${names.length ? ` with ${names.length} file(s)` : ''}`)
+    return entry
+  })
+
+  orca.panels.handle('reply.list', async () => ({ entries: await outbox.list() }))
+
+  orca.panels.handle('reply.retry', async (input) => {
+    const id = typeof input?.id === 'string' ? input.id : ''
+    const entry = await outbox.retry(id)
+    orca.log(`reply ${id} on item ${entry.number}: sending again`)
+    return entry
   })
 
   orca.panels.handle('board.takeFocus', async (input) => {

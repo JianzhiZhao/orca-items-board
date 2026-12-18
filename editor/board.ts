@@ -5,7 +5,6 @@
 import { langOf, translator } from '../src/i18n'
 import { EDITS_KEY, loadEdits, readEdits, saveEdits, SELECTED_KEY } from '../src/edits-store'
 import { ALL, compactId, NO_EDITS, parseEdits, type RequestEdits } from '../src/requests'
-import type { PendingReply } from '../src/protocol'
 import { demoDetail, demoSnapshot } from './demo'
 import { syntheticBoard } from './synthetic'
 import { mountBoardView, type BoardView } from './view'
@@ -125,8 +124,6 @@ function measureSearch(words: string[], board: { items: unknown[]; chats?: unkno
 
 // Declared before the top-level code below runs: startLive() and the board's first mount use them,
 // and a `let`/`const` read before its line throws ("Cannot access … before initialization").
-/** Local fork: replies sent from the box that the bot hasn't recorded yet (storage:own). */
-const PENDING_KEY = 'pendingReplies'
 /** Raw bytes per upload piece (about 200 KiB of base64). */
 const PIECE = 150 * 1024
 
@@ -225,16 +222,11 @@ if (options.source === 'demo') {
         await orca.plugin.request('item.open', { botId: item.bot.id, number: item.number }, { timeoutMs: 30_000 })
         return { via: 'item' as const }
       },
-      answer: (_item, input) => orca.plugin.request('item.answer', input, { timeoutMs: 120_000 }),
+      // The reply goes into the worker's outbox, which answers at once and sends in the background.
+      answer: (_item, input) => orca.plugin.request('reply.enqueue', input, { timeoutMs: 30_000 }),
+      retry: (id) => orca.plugin.request('reply.retry', { id }, { timeoutMs: 30_000 }),
       // "+" files go to the worker in base64 pieces (a request carries JSON only).
       attach: (file) => uploadFile(file),
-      pending: {
-        load: async () => {
-          const value = await orca.storage.get(PENDING_KEY)
-          return Array.isArray(value) ? (value as unknown as PendingReply[]) : []
-        },
-        save: (list) => orca.storage.set(PENDING_KEY, list as never)
-      },
       afterSend: () => refreshSoon(),
       openExternal: (url) => {
         void orca.shell?.openExternal(url).catch(() => undefined)
@@ -336,6 +328,9 @@ function startLive(view: BoardView): void {
   // After a send: the bot needs a little while to record the owner's words, and the box already
   // shows them as sent, so one read a little later, not a read right away while the owner works.
   let soon: ReturnType<typeof setTimeout> | null = null
+  // Local fork: the outbox's cards, now and whenever a reply moves on.
+  orca.plugin.on('replies.changed', ({ entries }) => view.setOutbox(entries))
+  void orca.plugin.request('reply.list', {}).then(({ entries }) => view.setOutbox(entries), () => undefined)
   refreshSoon = () => {
     if (soon) {
       clearTimeout(soon)

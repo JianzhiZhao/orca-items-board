@@ -17,8 +17,33 @@ export const ITEM_STATUSES: readonly ItemStatus[] = [
  *  and Orca show the owner's words: `You said in Bot Items Board: <the words>`. */
 export const RECORD_PREFIX = 'You said in Bot Items Board:'
 
-/** Local fork: a reply sent from the board that the bot hasn't recorded on the item yet. */
+/** Local fork: a reply sent from the board that the bot hasn't recorded on the item yet (0.3.0-local.2–4;
+ *  read once to carry them over into the outbox). */
 export type PendingReply = { id: string; number: number; bot: string; quote: string; at: number }
+
+/** Local fork: where a reply from the box is. `queued`: waiting its turn; `sending`: under way;
+ *  `sent`: the bot has it; `failed`: not sent (or, after a restart mid-send, maybe sent); `stale`:
+ *  a pressed reply whose question was answered meanwhile, so it was not sent. */
+export type OutboxState = 'queued' | 'sending' | 'sent' | 'failed' | 'stale'
+
+/** Local fork: one reply in the worker's outbox, as the board shows it. */
+export type OutboxEntry = {
+  /** The send's request id: the same id is never sent twice. */
+  id: string
+  number: number
+  /** The bot's name, for the card. */
+  bot: string
+  /** The owner's words (picked labels and/or text), or the attachments' names. */
+  quote: string
+  /** When the owner pressed Send. */
+  at: number
+  state: OutboxState
+  error?: string
+  /** Attachments' names. */
+  files?: string[]
+  /** When it was sent (or refused). */
+  doneAt?: number
+}
 
 export type BotRef = { id: string; name: string }
 
@@ -197,9 +222,13 @@ declare module 'orca' {
     /** Local fork: shows one item in Orca's right-hand panel through `orca://bot/<botId>?botItem=<n>`
      *  (handed to the OS). Refused when the id or number isn't safe for the URL. */
     'item.open': { input: { botId: string; number: number }; output: { url: string } }
-    /** Local fork: sends the owner's reply to the item's bot as a message (`orca orchestration send
-     *  --to bot:<id> --item <n>`). Not a comment on the item: it changes once the bot acts. */
-    'item.answer': { input: AnswerInput; output: { bot: string; quote: string; duplicate?: boolean } }
+    /** Local fork: puts a reply from the box in the worker's outbox and answers at once; the
+     *  worker sends the outbox in order, in the background. `bot` and `quote` are for the card. */
+    'reply.enqueue': { input: AnswerInput & { bot?: string; quote?: string; fileNames?: string[] }; output: OutboxEntry }
+    /** Local fork: the outbox as it is now. */
+    'reply.list': { input: Record<string, never>; output: { entries: OutboxEntry[] } }
+    /** Local fork: a failed reply goes back in the queue (same id). */
+    'reply.retry': { input: { id: string }; output: OutboxEntry }
     /** Local fork: uploads an attachment (base64 pieces) into the board folder's `.replies/files`. */
     'reply.attach': { input: AttachInput; output: { id: string } }
     /** Opens the board in Orca's main area. `needsYou`: on All with the Needs you column shown and
@@ -212,6 +241,8 @@ declare module 'orca' {
   interface PluginPanelEvents {
     /** Posted to open panels when a board read finds something changed. */
     'board.changed': { signature: string; fetchedAt: number }
+    /** Local fork: the outbox changed (a reply queued, sent, failed). */
+    'replies.changed': { entries: OutboxEntry[] }
     /** A command asked the board to show something; an open board takes it with `board.takeFocus`. */
     'board.focus': { number: number | null; needsYou?: boolean }
   }

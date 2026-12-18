@@ -184,7 +184,7 @@ test('answering on: replies are buttons on the question card; a press (or its di
   // 2 sends "Wait for Monday" at once; the card says so under the buttons.
   key(doc, '2')
   await settle()
-  assert.deepEqual(sent.splice(0), [{ number: 7, questionId: 'e72', picks: [{ decision: 0, replies: [1] }], text: '', requestId: 'req-1' }])
+  assert.deepEqual(sent.splice(0), [{ number: 7, questionId: 'e72', picks: [{ decision: 0, replies: [1] }], text: '', requestId: 'req-1', bot: 'alpha', quote: 'Wait for Monday' }])
   assert.equal(doc.querySelector('.tl .opt[data-ordinal="2"]')?.getAttribute('aria-pressed'), 'true')
   assert.match(doc.querySelector('.tl .qa-status')?.textContent ?? '', /Sent to alpha: Wait for Monday/)
   // Sent: the replies stay, pressed one marked, and take no more presses.
@@ -204,39 +204,54 @@ test('answering on: replies are buttons on the question card; a press (or its di
   assert.equal(send().disabled, false)
   free.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
   await settle()
-  assert.deepEqual(sent.splice(0), [{ number: 7, questionId: 'e72', picks: [], text: 'and tag it', requestId: 'req-2' }])
+  assert.deepEqual(sent.splice(0), [{ number: 7, questionId: 'e72', picks: [], text: 'and tag it', requestId: 'req-2', bot: 'alpha', quote: 'and tag it' }])
   assert.equal(foot.querySelector<HTMLTextAreaElement>('.free')!.value, '')
 })
 
-test('a press that the worker refuses says why on the card, and the buttons work again', async () => {
+test('a press is taken at once; one the outbox refuses, or whose question was answered meanwhile, frees the buttons', async () => {
   window = new Window()
   const doc = window.document as unknown as Document
   const board = await loadBoard(fixtureRunner(), () => 10_000)
   let refreshed = 0
+  let ids = 0
+  let fail = true
   view = mountBoardView(doc, {
     now: () => 10_000,
+    newId: () => `req-${++ids}`,
     detail: (number) => loadItemDetail(fixtureRunner(), number),
     answerPreview: true,
     afterSend: () => refreshed++,
-    answer: async () => {
-      throw new Error('#7 no longer waits on this question')
+    answer: async (_item, input) => {
+      if (fail) {
+        throw new Error('the outbox is not there')
+      }
+      return { id: input.requestId!, number: 7, bot: 'alpha', quote: input.quote ?? '', at: 10_000, state: 'queued' as const }
     }
   })
   view.update(board)
   card(doc, 7).click()
   await settle()
   doc.querySelector<HTMLButtonElement>('.tl .opt[data-ordinal="1"]')!.click()
-  // While it is on its way: every button waits.
+  // At once: every button waits, the card says it is on its way, a card for the reply is there.
   assert.ok(Array.from(doc.querySelectorAll<HTMLButtonElement>('.tl .opt')).every((option) => option.disabled))
-  assert.match(doc.querySelector('.tl .qa-status')?.textContent ?? '', /Sending to alpha/)
+  assert.match(doc.querySelector('.tl .qa-status')?.textContent ?? '', /Sending…/)
+  assert.match(doc.querySelector('.tl .ev.outbox.queued .ob-status')?.textContent ?? '', /Sending…/)
   await settle()
   await settle()
-  const status = doc.querySelector<HTMLElement>('.tl .qa-status')!
-  assert.ok(status.classList.contains('err'))
-  assert.match(status.textContent ?? '', /Could not send: #7 no longer waits on this question/)
-  assert.ok(Array.from(doc.querySelectorAll<HTMLButtonElement>('.tl .opt')).every((option) => !option.disabled))
+  // Refused: the card turns red with Retry; the buttons work again.
+  assert.match(doc.querySelector('.tl .ev.outbox.failed .ob-status')?.textContent ?? '', /Not sent: the outbox is not there/)
+  assert.ok(doc.querySelector('.tl .ev.outbox.failed .retry'))
+  assert.ok(Array.from(doc.querySelectorAll<HTMLButtonElement>('.tl .ev.ask .opt')).every((option) => !option.disabled))
   assert.equal(refreshed, 1)
+  // Pressed again, queued; then the outbox finds the question answered: not sent, said on the card.
+  fail = false
+  doc.querySelector<HTMLButtonElement>('.tl .opt[data-ordinal="2"]')!.click()
+  await settle()
+  view.setOutbox([{ id: 'req-2', number: 7, bot: 'alpha', quote: 'Wait for Monday', at: 10_000, state: 'stale', error: 'answered' }])
+  assert.match(doc.querySelector('.tl .ev.outbox.stale .ob-status')?.textContent ?? '', /already answered; not sent/)
+  assert.ok(Array.from(doc.querySelectorAll<HTMLButtonElement>('.tl .ev.ask .opt')).every((option) => !option.disabled))
 })
+
 
 test('a question no longer waiting (answered in Orca, or the item moved on) has no buttons', async () => {
   window = new Window()
@@ -259,46 +274,61 @@ test('a question no longer waiting (answered in Orca, or the item moved on) has 
   assert.equal(doc.querySelectorAll('.tl .opt').length, 0)
 })
 
-test('the same words are sent once: Send waits while one is on its way, and a repeat is refused', async () => {
+test('Send empties the box at once: the next words can go while the first are on their way; a repeat is refused', async () => {
   window = new Window()
   const doc = window.document as unknown as Document
   const board = await loadBoard(fixtureRunner(), () => 10_000)
-  const sent: unknown[] = []
-  let finish: () => void = () => undefined
+  const sent: { text: string; requestId?: string }[] = []
+  let ids = 0
   view = mountBoardView(doc, {
     now: () => 10_000,
-    newId: () => 'req-x',
+    newId: () => `req-${++ids}`,
     detail: () => new Promise(() => undefined),
     answerPreview: true,
-    answer: (_item, input) =>
-      new Promise<void>((resolve) => {
-        sent.push(input)
-        finish = resolve
-      })
+    // The outbox takes it and answers "queued"; sending goes on in the worker.
+    answer: async (_item, input) => {
+      sent.push(input)
+      return { id: input.requestId!, number: 5, bot: 'alpha', quote: input.quote ?? '', at: 10_000, state: 'queued' as const }
+    }
   })
   view.update(board)
   card(doc, 5).click()
   const foot = doc.querySelector<HTMLElement>('.f-foot')!
+  const free = foot.querySelector<HTMLTextAreaElement>('.free')!
   const type = (text: string) => {
-    const free = foot.querySelector<HTMLTextAreaElement>('.free')!
     free.value = text
     free.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('input', { bubbles: true }))
   }
+  free.focus()
   type('ship it')
   foot.querySelector<HTMLButtonElement>('.send.round')!.click()
-  // On its way: the box and Send are locked; Enter and Ctrl+Enter do nothing.
-  assert.equal(foot.querySelector<HTMLTextAreaElement>('.free')!.disabled, true)
-  assert.equal(foot.querySelector<HTMLButtonElement>('.send.round')!.disabled, true)
+  // Synchronously, nothing awaited: the box is empty and free, the card says "Sending…".
+  assert.equal(free.value, '')
+  assert.equal(free.disabled, false)
+  assert.equal(doc.activeElement, free)
+  assert.equal(doc.querySelectorAll('.tl .ev.outbox').length, 1)
+  assert.match(doc.querySelector('.tl .ev.outbox .ob-status')?.textContent ?? '', /Sending…/)
+  assert.match(doc.querySelector('.toolbar')?.textContent ?? '', /1 sending/)
+  // Enter again with the box empty sends nothing.
+  key(doc, 'Enter', { target: free })
+  // The next words go straight away, the first still on their way.
+  type('and the docs')
   foot.querySelector<HTMLButtonElement>('.send.round')!.click()
-  key(doc, 'Enter', { target: foot.querySelector('.free')! })
-  assert.equal(sent.length, 1)
-  finish()
   await settle()
+  assert.deepEqual(sent.map((input) => [input.text, input.requestId]), [['ship it', 'req-1'], ['and the docs', 'req-2']])
+  assert.match(doc.querySelector('.toolbar')?.textContent ?? '', /2 sending/)
+  // The outbox sent both: the cards say so, the count goes.
+  view.setOutbox([
+    { id: 'req-1', number: 5, bot: 'alpha', quote: 'ship it', at: 10_000, state: 'sent' },
+    { id: 'req-2', number: 5, bot: 'alpha', quote: 'and the docs', at: 10_000, state: 'sent' }
+  ])
+  assert.deepEqual(Array.from(doc.querySelectorAll('.tl .ev.outbox .ob-status')).map((node) => node.textContent), ['Sent to alpha', 'Sent to alpha'])
+  assert.ok(!/sending/.test(doc.querySelector('.toolbar')?.textContent ?? ''))
   // The same words again right after: not sent, and said so.
-  type('ship it')
+  type('and the docs')
   foot.querySelector<HTMLButtonElement>('.send.round')!.click()
   await settle()
-  assert.equal(sent.length, 1)
+  assert.equal(sent.length, 2)
   assert.match(foot.textContent ?? '', /just sent to alpha; not sending them again/)
 })
 
@@ -341,14 +371,14 @@ test('"+" attaches files (chips, removable) without closing the box; they go wit
   foot.querySelector<HTMLButtonElement>('.chip-x[aria-label="Remove b.txt"]')!.click()
   assert.equal(foot.querySelectorAll('.chip-file').length, 1)
   assert.equal(scrim(doc).hidden, false)
-  // Files alone can be sent.
+  // Files alone can be sent; the chips go at once.
   assert.equal(foot.querySelector<HTMLButtonElement>('.send.round')!.disabled, false)
   foot.querySelector<HTMLButtonElement>('.send.round')!.click()
+  assert.equal(foot.querySelectorAll('.chip-file').length, 0)
   await settle()
   await settle()
   assert.deepEqual(uploaded, ['a.png'])
-  assert.deepEqual(sent, [{ number: 5, questionId: null, picks: [], text: '', requestId: 'req-f', files: ['id-a.png'] }])
-  assert.equal(foot.querySelectorAll('.chip-file').length, 0)
+  assert.deepEqual(sent, [{ number: 5, questionId: null, picks: [], text: '', requestId: 'req-f', files: ['id-a.png'], bot: 'alpha', quote: 'a.png', fileNames: ['a.png'] }])
   // The chat link opens the item in Orca and keeps the box open.
   doc.querySelector<HTMLButtonElement>('.f-side .linkbtn.chat')!.click()
   await settle()
@@ -391,52 +421,24 @@ test('a changed poll while typing keeps the comment box itself: same text box, w
   assert.match(foot.querySelector('.result')?.textContent ?? '', /1 file\(s\) attached/)
 })
 
-test('Send shows "Sending to …" and locks at once, before the worker answers', async () => {
+test('a reply\'s card follows the outbox, also on a new board, and goes once the bot records it', async () => {
   window = new Window()
   const doc = window.document as unknown as Document
   const board = await loadBoard(fixtureRunner(), () => 10_000)
-  let answer: (() => void) | null = null
-  view = mountBoardView(doc, {
-    now: () => 10_000,
-    detail: () => new Promise(() => undefined),
-    answerPreview: true,
-    answer: () => new Promise<undefined>((resolve) => (answer = () => resolve(undefined)))
-  })
-  view.update(board)
-  card(doc, 5).click()
-  const foot = doc.querySelector<HTMLElement>('.f-foot')!
-  const free = foot.querySelector<HTMLTextAreaElement>('.free')!
-  free.value = 'go ahead'
-  free.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('input'))
-  foot.querySelector<HTMLButtonElement>('.send.round')!.click()
-  // Synchronously, with nothing awaited.
-  assert.match(foot.querySelector('.result')?.textContent ?? '', /Sending to alpha/)
-  assert.equal(foot.querySelector<HTMLButtonElement>('.send.round')!.disabled, true)
-  assert.equal(free.disabled, true)
-  await settle()
-  answer!()
-  await settle()
-  await settle()
-  assert.equal(free.disabled, false)
-  assert.equal(free.value, '')
-})
-
-test('a sent reply shows as a waiting card until the bot records it on the item', async () => {
-  window = new Window()
-  const doc = window.document as unknown as Document
-  const board = await loadBoard(fixtureRunner(), () => 10_000)
-  // Item 5's history: one plain event (the fixture has no history for it).
   const detail = { item: board.items.find((item) => item.number === 5)!, events: [] as ItemEvent[] }
   let events: ItemEvent[] = [{ id: 'e50', kind: 'commented', at: 8_000, actor: { kind: 'bot', botId: 'bot-alpha', botName: 'alpha', chatId: null }, text: 'Waiting on CI' }]
-  let saved: unknown = null
+  const retried: string[] = []
   const make = () =>
     mountBoardView(doc, {
       now: () => 10_000,
       newId: () => 'req-p',
       detail: async () => ({ ...detail, events }),
       answerPreview: true,
-      pending: { load: async () => (saved as never) ?? [], save: async (list) => (saved = JSON.parse(JSON.stringify(list))) },
-      answer: async () => ({ quote: 'bump the version' })
+      answer: async (_item, input) => ({ id: input.requestId!, number: 5, bot: 'alpha', quote: input.quote ?? '', at: 10_000, state: 'queued' as const }),
+      retry: async (id) => {
+        retried.push(id)
+        return { id, number: 5, bot: 'alpha', quote: 'bump the version', at: 10_000, state: 'queued' as const }
+      }
     })
   view = make()
   view.update(board)
@@ -447,26 +449,34 @@ test('a sent reply shows as a waiting card until the bot records it on the item'
   free.value = 'bump the version'
   free.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('input', { bubbles: true }))
   foot.querySelector<HTMLButtonElement>('.send.round')!.click()
+  const outboxCard = () => doc.querySelector<HTMLElement>('.tl .ev.outbox')
+  assert.equal(outboxCard()?.querySelector('.who')?.textContent, 'You')
+  assert.equal(outboxCard()?.querySelector('.md')?.textContent, 'bump the version')
   await settle()
-  const pending = () => doc.querySelector<HTMLElement>('.tl .ev.pending')
-  assert.equal(pending()?.querySelector('.who')?.textContent, 'You (sent to alpha, waiting for it to record)')
-  assert.equal(pending()?.querySelector('.md')?.textContent, 'bump the version')
-  assert.deepEqual((saved as { quote: string }[]).map((entry) => entry.quote), ['bump the version'])
-  // Kept in storage: a new board shows it too.
+  // The outbox could not send it: red, Retry through the outbox with the same id.
+  view.setOutbox([{ id: 'req-p', number: 5, bot: 'alpha', quote: 'bump the version', at: 10_000, state: 'failed', error: 'orca refused' }])
+  assert.match(outboxCard()?.textContent ?? '', /Not sent: orca refused/)
+  assert.equal(free.value, '')
+  outboxCard()!.querySelector<HTMLButtonElement>('.retry')!.click()
+  assert.match(outboxCard()?.textContent ?? '', /Sending…/)
+  await settle()
+  assert.deepEqual(retried, ['req-p'])
+  view.setOutbox([{ id: 'req-p', number: 5, bot: 'alpha', quote: 'bump the version', at: 10_000, state: 'sent' }])
+  assert.match(outboxCard()?.textContent ?? '', /Sent to alpha/)
+  // A new board (or after a restart) draws the outbox's cards.
   view.dispose()
   view = make()
   view.update(board)
+  view.setOutbox([{ id: 'req-p', number: 5, bot: 'alpha', quote: 'bump the version', at: 10_000, state: 'sent' }])
   card(doc, 5).click()
   await settle()
-  await settle()
-  assert.ok(pending())
-  // The bot records it: the card goes, and storage forgets it.
+  assert.ok(outboxCard())
+  // The bot records it: the card goes.
   events = [...events, { id: 'e99', kind: 'commented', at: 10_000, actor: { kind: 'bot' as const, botId: 'bot-alpha', botName: 'alpha', chatId: null }, text: 'You said in Bot Items Board: bump the version' }]
   view.update({ ...board, items: board.items.map((item) => (item.number === 5 ? { ...item, lastEventId: 'e99' } : item)) })
   await settle()
   await settle()
-  assert.equal(pending(), null)
-  assert.deepEqual(saved, [])
+  assert.equal(outboxCard(), null)
 })
 
 test('answering on, history still loading: the question card is drawn from the item', async () => {
@@ -508,7 +518,7 @@ test('Traditional Chinese for a zh locale, statuses as Orca names them', async (
   assert.ok(Array.from(doc.querySelectorAll('.ev.status .line')).some((line) => /alpha 將這個項目移到 /.test(line.textContent ?? '')))
 })
 
-test('local fork: every item has the text box (replies only for Needs you), a failed send keeps the words', async () => {
+test('local fork: every item has the text box (replies only for Needs you); a failed send stays on its card, not in the box', async () => {
   window = new Window()
   const doc = window.document as unknown as Document
   const board = await loadBoard(fixtureRunner(), () => 10_000)
@@ -537,17 +547,22 @@ test('local fork: every item has the text box (replies only for Needs you), a fa
   free.value = 'please also bump the version'
   free.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('input', { bubbles: true }))
   foot.querySelector<HTMLButtonElement>('.send.round')!.click()
+  // The owner types the next words meanwhile.
+  free.value = 'next thought'
+  free.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('input', { bubbles: true }))
   await settle()
-  assert.match(foot.querySelector('.result.err')?.textContent ?? '', /Could not send: orca refused/)
-  assert.equal(foot.querySelector<HTMLInputElement>('.free')!.value, 'please also bump the version')
+  const failed = doc.querySelector<HTMLElement>('.tl .ev.outbox.failed')!
+  assert.match(failed.textContent ?? '', /please also bump the version/)
+  assert.match(failed.textContent ?? '', /Not sent: orca refused/)
+  // The failure never overwrites what is being typed.
+  assert.equal(free.value, 'next thought')
   fail = false
-  foot.querySelector<HTMLButtonElement>('.send.round')!.click()
+  failed.querySelector<HTMLButtonElement>('.retry')!.click()
   await settle()
   // The retry keeps the first try's id, so the worker never sends the same reply twice.
-  assert.deepEqual(sent, [{ number: 5, questionId: null, picks: [], text: 'please also bump the version', requestId: 'req-1' }])
-  assert.match(foot.textContent ?? '', /Sent to alpha\. The item changes only once alpha acts on it\./)
-  // Ready for another message.
-  assert.equal(foot.querySelector<HTMLInputElement>('.free')!.value, '')
+  assert.deepEqual(sent, [{ number: 5, questionId: null, picks: [], text: 'please also bump the version', requestId: 'req-1', bot: 'alpha', quote: 'please also bump the version' }])
+  assert.match(doc.querySelector('.tl .ev.outbox')?.textContent ?? '', /Sent to alpha/)
+  assert.equal(free.value, 'next thought')
 })
 
 test('arrows move within the column, and stop at its ends', async () => {

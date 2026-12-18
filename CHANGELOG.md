@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0-local.5 (local fork)
+
+- No waiting on a send: a reply from the box (or a pressed reply) becomes a "You" card at the end of
+  the activity at once ("Sending…", then "Sent to <bot>"), the box empties and takes the next words
+  straight away, and the box may be closed or moved to another item.
+- The worker sends replies from an outbox kept in the plugin's storage, in order, in the background
+  (`reply.enqueue`, `reply.list`, `reply.retry`, event `replies.changed`). A failure turns the card
+  red with Retry and keeps the words on the card, never in the box. A pressed reply's question is
+  checked in the background: answered meanwhile, the card says it was not sent. The board's top
+  shows "n sending".
+- After a restart, replies not yet started are sent; one that was under way is marked failed (it
+  may have gone out) and is only sent again on Retry. One request id is one send. The earlier
+  "pending" cards are carried over once.
+
 ## 0.3.0-local.4 (local fork)
 
 - Faster: a press or Send shows "Sending to …" and locks at once; only the outcome waits. The comment
