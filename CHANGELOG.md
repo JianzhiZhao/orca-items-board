@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0-local.3 (local fork)
+
+- Fix: the live board threw "Cannot access 'refreshSoon' before initialization" on open, because
+  startLive() ran before the module-level declarations below it. They now come first, and a test
+  keeps every module-level const/let above the board's start.
+
 ## 0.3.0-local.2 (local fork)
 
 - A pressed reply says what happened right under the buttons (sending, sent, refused); a question

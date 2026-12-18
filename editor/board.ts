@@ -123,6 +123,16 @@ function measureSearch(words: string[], board: { items: unknown[]; chats?: unkno
   document.body.append(out)
 }
 
+// Declared before the top-level code below runs: startLive() and the board's first mount use them,
+// and a `let`/`const` read before its line throws ("Cannot access … before initialization").
+/** Local fork: replies sent from the box that the bot hasn't recorded yet (storage:own). */
+const PENDING_KEY = 'pendingReplies'
+/** Raw bytes per upload piece (about 200 KiB of base64). */
+const PIECE = 150 * 1024
+
+/** The board's reads after a send; set once the live board has started. */
+let refreshSoon: () => void = () => undefined
+
 const document_ = await orca.document?.get()
 const options = fileOptions(document_?.content.kind === 'text' ? document_.content.text : undefined)
 
@@ -229,14 +239,6 @@ if (options.source === 'demo') {
     })
   )
 }
-
-/** Local fork: replies sent from the box that the bot hasn't recorded yet (storage:own). */
-const PENDING_KEY = 'pendingReplies'
-/** Raw bytes per upload piece (about 200 KiB of base64). */
-const PIECE = 150 * 1024
-
-/** The board's reads after a send; set once the live board has started. */
-let refreshSoon: () => void = () => undefined
 
 async function uploadFile(file: File): Promise<string> {
   const { id } = await orca.plugin.request('reply.attach', { op: 'begin', name: file.name, size: file.size })

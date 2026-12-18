@@ -1,6 +1,6 @@
 # Bot Items Board
 
-> **本機 fork（0.3.0-local.2）。** 這是社群 plugin `penguinwokrs.items-board` 0.3.0（v0.3.0）
+> **本機 fork（0.3.0-local.3）。** 這是社群 plugin `penguinwokrs.items-board` 0.3.0（v0.3.0）
 > 的本機修改版，只給這台電腦自己用，不要推回原作者的 repo。和原版的差別：
 >
 > - **在浮動視窗直接回覆。** 每個項目的浮動視窗底部都有「新增留言…」輸入框（Enter 或
