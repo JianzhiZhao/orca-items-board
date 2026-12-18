@@ -1,11 +1,24 @@
-// The plugin's words in English (the default) and Japanese, picked by Orca's display language.
+// The plugin's words in English (the default), Japanese and (local fork) Traditional Chinese,
+// picked by Orca's display language.
 // Status names (Needs you, In progress, …) stay as Orca shows them in both.
 
-export type Lang = 'en' | 'ja'
+export type Lang = 'en' | 'ja' | 'zh'
 
-/** Japanese for a `ja*` locale; English for anything else. */
+/** Japanese for a `ja*` locale; Traditional Chinese for any `zh*` locale (local fork); English
+ *  for anything else. */
 export function langOf(locale: string | null | undefined): Lang {
-  return typeof locale === 'string' && /^ja(?:[-_.@]|$)/i.test(locale) ? 'ja' : 'en'
+  if (typeof locale !== 'string') {
+    return 'en'
+  }
+  if (/^ja(?:[-_.@]|$)/i.test(locale)) {
+    return 'ja'
+  }
+  return /^zh(?:[-_.@]|$)/i.test(locale) ? 'zh' : 'en'
+}
+
+/** The `lang` attribute for a Lang. */
+export function htmlLang(lang: Lang): string {
+  return lang === 'zh' ? 'zh-Hant' : lang
 }
 
 type Vars = Record<string, string | number>
@@ -60,7 +73,7 @@ const en = {
   // Answer area
   recommended: 'Recommended',
   freeLabel: 'Your own answer',
-  freePlaceholder: 'Or answer in your own words',
+  freePlaceholder: 'Add a comment…',
   send: 'Send',
   goAnswer: 'Answer in Orca ↗',
   goAnswerTitle: (v: Vars) => `Opens ${v.bot} in Orca`,
@@ -129,6 +142,25 @@ const en = {
   itemOpened: (v: Vars) => `Opened #${v.n} (${v.bot})`,
   cliNotFound: 'The orca CLI was not found on PATH or in Orca’s CLI folder. Set “orca CLI path” in this plugin’s settings.',
   noBoardFolder: (v: Vars) => `Couldn't set up the board's folder (${v.path}) as a folder project in Orca.`,
+  // Local fork: the box drawn like Orca's item screen. Status names stay as Orca shows them in English.
+  st_needs_you: 'Needs you',
+  st_in_progress: 'In progress',
+  st_waiting: 'Waiting',
+  st_planned: 'Planned',
+  st_done: 'Done',
+  st_canceled: 'Canceled',
+  owner: 'Owner',
+  itemOf: (v: Vars) => `Item ${v.n}`,
+  evMadeLine: 'made this item',
+  evMovedTo: 'moved this item to',
+  evMarkedDone: 'marked this item done',
+  evMarkedCanceled: 'canceled this item',
+  evLinkedLine: 'added links',
+  yesterday: 'Yesterday',
+  position: (v: Vars) => `${v.i} / ${v.n}`,
+  replyWith: (v: Vars) => `Send this reply to ${v.bot}`,
+  sendTo: (v: Vars) => `Send to ${v.bot}`,
+  sending: 'Sending…',
 } satisfies Record<string, Message>
 
 export type MessageKey = keyof typeof en
@@ -177,7 +209,7 @@ const ja: Record<MessageKey, Message> = {
   images: (v) => `（画像 ${v.n} 枚）`,
   recommended: '推奨',
   freeLabel: '自由記述の回答',
-  freePlaceholder: 'または自分の言葉で',
+  freePlaceholder: 'コメントを追加…',
   send: '回答する',
   goAnswer: 'Orca で回答する ↗',
   goAnswerTitle: (v) => `Orca で ${v.bot} の画面を開きます`,
@@ -239,9 +271,156 @@ const ja: Record<MessageKey, Message> = {
   itemOpened: (v) => `#${v.n}（${v.bot}）を開きました`,
   cliNotFound: 'orca CLI が PATH にも Orca の CLI フォルダにも見つかりません。このプラグインの設定で「orca CLI path」を指定してください。',
   noBoardFolder: (v) => `ボード用のフォルダ（${v.path}）を Orca のフォルダプロジェクトとして登録できませんでした。`,
+  // Local fork
+  st_needs_you: 'Needs you',
+  st_in_progress: 'In progress',
+  st_waiting: 'Waiting',
+  st_planned: 'Planned',
+  st_done: 'Done',
+  st_canceled: 'Canceled',
+  owner: '担当',
+  itemOf: (v) => `Item ${v.n}`,
+  evMadeLine: 'がこの Item を作成',
+  evMovedTo: 'がこの Item を移動:',
+  evMarkedDone: 'がこの Item を完了に',
+  evMarkedCanceled: 'がこの Item を取りやめ',
+  evLinkedLine: 'がリンクを追加',
+  yesterday: '昨日',
+  position: (v) => `${v.i} / ${v.n}`,
+  replyWith: (v) => `この選択肢を ${v.bot} に送ります`,
+  sendTo: (v) => `${v.bot} に送る`,
+  sending: '送信中…',
 }
 
-const DICTS: Record<Lang, Record<MessageKey, Message>> = { en, ja }
+// Local fork: Traditional Chinese (zh-TW), for Orca in Chinese. Status names follow Orca's own zh-TW
+// screen (已完成, 進行中, …).
+const zh: Record<MessageKey, Message> = {
+  secondsAgo: (v) => `${v.n} 秒前`,
+  minutesAgo: (v) => `${v.n} 分鐘前`,
+  hoursAgo: (v) => `${v.n} 小時前`,
+  daysAgo: (v) => `${v.n} 天前`,
+  updated: (v) => `更新於 ${v.when}`,
+  reading: '正在讀取所有 Bot 的項目…',
+  summary: (v) => ` · ${v.items} 個項目 · ${v.bots} 個 Bot`,
+  needsYouCount: (v) => `需要你 ${v.n}`,
+  boardFailed: (v) => `無法載入看板：${v.error}`,
+  none: '無',
+  more: (v) => `還有 ${v.n} 個`,
+  questions: (v) => `${v.n} 個問題`,
+  withReplies: ' · 有選項',
+  previous: '上一個項目',
+  next: '下一個項目',
+  close: '關閉',
+  questionSummary: '問題摘要',
+  waitingOn: '在等待',
+  description: '說明',
+  doneMeans: '完成的定義',
+  cancelReason: '取消的原因',
+  closeNote: '結案說明',
+  history: '活動',
+  historyLoading: '正在讀取活動…',
+  historyFailed: (v) => `無法讀取活動：${v.error}`,
+  olderEvents: (v) => `顯示較早的 ${v.n} 則活動`,
+  status: '狀態',
+  bot: 'Bot',
+  madeBy: (v) => `${v.bot}（由 ${v.maker} 建立）`,
+  chat: '聊天',
+  links: '連結',
+  created: '建立時間',
+  closedDone: '完成時間',
+  closedCanceled: '取消時間',
+  you: '你',
+  evStatus: '狀態',
+  evMade: '建立',
+  evLinked: '連結',
+  evAnswer: '回覆',
+  recommendedInline: '（建議）',
+  images: (v) => `（${v.n} 張圖片）`,
+  recommended: '建議',
+  freeLabel: '留言',
+  freePlaceholder: '新增留言…',
+  send: '送出',
+  goAnswer: '在 Orca 中回覆 ↗',
+  goAnswerTitle: (v) => `在 Orca 右側打開 ${v.bot} 的這個項目`,
+  opening: (v) => `正在打開 ${v.bot}…`,
+  openFailed: (v) => `無法打開：${v.error}`,
+  answerHere: 'Orca 目前不讓 plugin 送出回覆，請到 Bot 的畫面回覆。',
+  answerUnavailable: '目前無法在這裡回覆。',
+  openedGuide: (v) => `已在 Orca 打開 ${v.bot}。請在右側的「需要你」打開 #${v.n} 並在那裡回覆。`,
+  openedLink: (v) => `已請 Orca 打開 ${v.bot}。若畫面沒有變化，請在左側 Bots 選 ${v.bot}，再到右側的「需要你」打開 #${v.n}。`,
+  dismiss: '關閉',
+  sent: (v) => `已傳給 ${v.bot}，Bot 處理後項目才會更新。`,
+  botMessageNote: (v) => `這會以訊息傳給 ${v.bot}，不是項目上的正式留言。`,
+  openedItem: (v) => `已在 Orca 右側打開 #${v.n}（${v.bot}），請在那裡回覆。`,
+  sendFailed: (v) => `無法送出：${v.error}`,
+  requests: '請求',
+  allRequests: '全部',
+  homeChat: 'Home',
+  moreItems: (v) => ` 還有 ${v.n} 個`,
+  lastAsk: '最後的要求',
+  allNote: (v) => `不含 ${v.n} 個已封存的請求`,
+  archivedHeading: (v) => `已封存（${v.n}）`,
+  archivedHint: (v) => `所有項目都已在 ${v.days} 天以上前結束 · ${v.items} 個項目`,
+  archivedRowNote: (v) => `全部結束 · 最後 ${v.when}`,
+  summaryArchived: (v) => ` · ${v.n} 個已封存`,
+  editsTooBig: (v) =>
+    `這次編輯沒有保留：請求的編輯會超過 Orca 為單一 plugin 值保留的 ${v.max} bytes。請對不再需要的請求按「還原編輯」，再試一次。`,
+  editsSaveFailed: (v) =>
+    `請求的編輯無法儲存（${v.error}）。看板關閉前仍會顯示，關閉後就會遺失。請還原一些編輯再試；若一直失敗，請在 設定 → Plugins 重新啟動這個 plugin。`,
+  editsNearlyFull: (v) => `請求的編輯已使用 ${v.max} bytes 中的 ${v.used}。請還原不需要的編輯，為新的編輯留空間。`,
+  itemCount: (v) => `${v.n} 個項目`,
+  rename: '重新命名',
+  renameLabel: '請求名稱',
+  mergeInto: '合併到…',
+  resetRequest: '還原編輯',
+  request: '請求',
+  moveTo: '移到請求',
+  newRequest: '新的請求',
+  searchPlaceholder: '搜尋請求',
+  searchHint: '按 / 搜尋。↑ ↓ 移動，Enter 選擇，Esc 清除。',
+  searchCount: (v) => `${v.m} 個請求中的 ${v.n} 個`,
+  noMatch: '沒有符合的請求',
+  clearSearch: '清除搜尋',
+  refresh: '重新整理',
+  loading: '載入中',
+  itemsFailed: '無法載入項目',
+  nothingNeedsYou: '沒有需要你的項目',
+  nobodyWaiting: '沒有 Bot 在等你回覆。',
+  openBoard: '打開看板',
+  openBoardFailed: '無法打開看板',
+  botsUpdated: (v) => `${v.bots} 個 Bot · 更新於 `,
+  panelQuestions: (v) => `${v.bot} #${v.n} · ${v.q} 個問題`,
+  tipWaiting: (v) => `有 ${v.n} 個項目在等你。按一下在看板上查看。`,
+  needsYouShown: (v) => `顯示 ${v.n} 個需要你的項目`,
+  showNeedsYou: '查看需要你',
+  tipNone: '沒有項目在等你',
+  tipFailed: (v) => `Bot Items：${v.error}`,
+  boardOpened: '已打開 Bot Items Board',
+  itemOpened: (v) => `已打開 #${v.n}（${v.bot}）`,
+  cliNotFound: '在 PATH 和 Orca 的 CLI 資料夾都找不到 orca CLI。請在這個 plugin 的設定填「orca CLI path」。',
+  noBoardFolder: (v) => `無法把看板的資料夾（${v.path}）設成 Orca 的資料夾專案。`,
+  // Local fork: the box drawn like Orca's item screen.
+  st_needs_you: '需要你',
+  st_in_progress: '進行中',
+  st_waiting: '等待中',
+  st_planned: '已規劃',
+  st_done: '已完成',
+  st_canceled: '已取消',
+  owner: '負責人',
+  itemOf: (v) => `項目 ${v.n}`,
+  evMadeLine: '新增了這個項目',
+  evMovedTo: '將這個項目移到',
+  evMarkedDone: '將這個項目標為完成',
+  evMarkedCanceled: '將這個項目標為取消',
+  evLinkedLine: '加上了連結',
+  yesterday: '昨天',
+  position: (v) => `${v.i} / ${v.n}`,
+  replyWith: (v) => `把這個選項傳給 ${v.bot}`,
+  sendTo: (v) => `傳給 ${v.bot}`,
+  sending: '傳送中…'
+}
+
+const DICTS: Record<Lang, Record<MessageKey, Message>> = { en, ja, zh }
 
 export type Translate = (key: MessageKey, vars?: Vars) => string
 

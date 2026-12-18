@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0-local.1 (local fork)
+
+- Reply from the box: a comment box on every item, and a Needs you question's replies as buttons on
+  its card. Sent to the item's bot with `orca orchestration send --to bot:<id> --item <n>` from the
+  plugin's own terminal; a message to the bot, not a comment on the item.
+- The box drawn like Orca's item screen; Traditional Chinese (zh-TW) words.
+- "Answer in Orca ↗" opens `orca://bot/<id>?botItem=<n>`.
+
 ## 0.3.0
 
 - **Search the request list.** A field above the list narrows it as you type, with no delay.

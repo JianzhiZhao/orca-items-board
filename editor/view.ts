@@ -1,7 +1,7 @@
 // The wide board and its floating box, drawn into any Document: Orca's editor frame at run time,
 // happy-dom in tests. It knows nothing of Orca; editor/board.ts feeds it snapshots and details.
-import { langOf, relativeTime as relative, translator, type Translate } from '../src/i18n'
-import type { AnswerInput, BoardItem, BoardSnapshot, ItemDetail, ItemEvent, ItemLink, ItemStatus } from '../src/protocol'
+import { htmlLang, langOf, relativeTime as relative, translator, type MessageKey, type Translate } from '../src/i18n'
+import type { AnswerInput, BoardItem, BoardSnapshot, Decision, ItemDetail, ItemEvent, ItemLink, ItemStatus } from '../src/protocol'
 import {
   ALL,
   buildRequests,
@@ -121,68 +121,113 @@ button { font: inherit; color: inherit; }
 .empty { color: var(--orca-muted-foreground); font-size: 11px; padding: 2px; }
 .scrim { position: absolute; inset: 0; background: color-mix(in srgb, #000 55%, transparent); display: grid; place-items: center; padding: 22px 28px; z-index: 5; }
 .scrim[hidden] { display: none !important; }
-.float { width: min(980px, 100%); height: 100%; max-height: 760px; background: var(--orca-popover); color: var(--orca-popover-foreground); border: 1px solid var(--orca-border); border-radius: 10px; box-shadow: 0 18px 48px rgba(0,0,0,.45); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
+.float { width: min(760px, 100%); height: 100%; max-height: 860px; background: var(--orca-background); color: var(--orca-foreground); border: 1px solid var(--orca-border); border-radius: 10px; box-shadow: 0 18px 48px rgba(0,0,0,.45); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
 @media (prefers-reduced-motion: no-preference) { .float { animation: rise .14s ease-out; } @keyframes rise { from { transform: translateY(6px); opacity: .6; } to { transform: none; opacity: 1; } } }
-.f-head { padding: 12px 14px 10px; border-bottom: 1px solid var(--orca-border); display: grid; gap: 6px; }
-.f-top { display: flex; align-items: center; gap: 8px; color: var(--orca-muted-foreground); font-size: 11px; }
-.f-top .sp { margin-left: auto; display: flex; gap: 4px; align-items: center; }
-.st { font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 3px; color: #1b1f1e; }
+.f-head { padding: 12px 16px 10px; border-bottom: 1px solid var(--orca-border); display: grid; gap: 6px; }
+.f-top { display: flex; align-items: flex-start; gap: 8px; }
+.f-top .sp { margin-left: auto; display: flex; gap: 4px; align-items: center; color: var(--orca-muted-foreground); font-size: 11px; flex: none; }
+.f-titlerow { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+.f-num { color: var(--orca-muted-foreground); font-size: 15px; font-weight: 600; flex: none; }
+.f-title { font-size: 15px; font-weight: 700; line-height: 1.4; margin: 0; min-width: 0; }
+.f-meta { display: flex; gap: 10px; align-items: center; color: var(--orca-muted-foreground); font-size: 11.5px; min-width: 0; }
+.f-meta .f-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.f-meta .f-when { margin-left: auto; white-space: nowrap; }
+/* The status badge and in-sentence chips: Orca's icon (a circle with a mark) and the status name. */
+.st, .chip { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--st); white-space: nowrap; }
+.st { font-size: 11.5px; }
+.st::before, .chip::before { content: ""; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid currentColor; flex: none; }
+.st[data-status="done"]::before, .chip[data-status="done"]::before { content: "✓"; font-size: 7px; line-height: 9px; text-align: center; font-weight: 900; }
+.st[data-status="in_progress"]::before, .chip[data-status="in_progress"]::before { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+.st[data-status="needs_you"]::before, .chip[data-status="needs_you"]::before { background: currentColor; }
+.st[data-status="canceled"]::before, .chip[data-status="canceled"]::before { content: "×"; font-size: 9px; line-height: 8px; text-align: center; font-weight: 700; }
+.st[data-status="planned"]::before, .chip[data-status="planned"]::before { border-style: dashed; }
+.chip { color: var(--orca-foreground); }
+.chip::before { color: var(--st); }
 .ibtn { all: unset; cursor: pointer; width: 26px; height: 26px; border-radius: 5px; display: grid; place-items: center; color: var(--orca-muted-foreground); }
 .ibtn:hover { background: var(--orca-accent); color: var(--orca-accent-foreground); }
 .ibtn:focus-visible, .linkbtn:focus-visible, .older:focus-visible { outline: 2px solid var(--orca-ring); }
 .ibtn:disabled { opacity: .35; cursor: default; }
 .ibtn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; }
 .esc { font-family: var(--orca-font-mono, monospace); font-size: 10px; border: 1px solid var(--orca-border); border-radius: 3px; padding: 0 4px; }
-.f-title { font-size: 15px; font-weight: 700; line-height: 1.4; margin: 0; }
-.f-body { overflow-y: auto; overscroll-behavior: contain; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 220px; }
-.f-main { padding: 14px 16px 20px; display: grid; gap: 16px; align-content: start; min-width: 0; }
-.f-side { padding: 14px; margin: 0; border-left: 1px solid var(--orca-border); display: grid; gap: 4px 0; align-content: start; font-size: 11px; position: sticky; top: 0; align-self: start; }
-.f-side dt { color: var(--orca-muted-foreground); margin-top: 8px; }
-.f-side dt:first-child { margin-top: 0; }
-.f-side dd { margin: 0; word-break: break-word; }
+.stepper { display: inline-flex; align-items: center; gap: 2px; color: var(--orca-muted-foreground); font-size: 11.5px; }
+.stepper .pos { padding: 0 4px; font-variant-numeric: tabular-nums; }
+.f-body { overflow-y: auto; overscroll-behavior: contain; min-height: 0; display: grid; align-content: start; }
+.f-main { padding: 4px 16px 20px; display: grid; gap: 16px; align-content: start; min-width: 0; }
+/* Info rows: label on the left, value on the right (Owner, Chat, Done means, …). */
+.f-side { padding: 12px 16px 6px; margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px 28px; align-items: center; font-size: 12px; }
+.f-side dt { color: var(--orca-muted-foreground); }
+.f-side dd { margin: 0; word-break: break-word; min-width: 0; }
+.f-side select { font: inherit; color: inherit; background: var(--orca-background); border: 1px solid var(--orca-input, var(--orca-border)); border-radius: 5px; padding: 2px 6px; max-width: 100%; }
+.who-row { display: inline-flex; gap: 6px; align-items: center; }
 .linkbtn { all: unset; cursor: pointer; color: var(--st-progress); display: block; }
+.linkbtn.chat { color: inherit; font-weight: 600; display: inline; }
+.linkbtn.chat:hover { text-decoration: underline; }
+.linkbtn.inl { display: inline; text-decoration: underline; }
 .linkbtn.plain { cursor: default; color: inherit; }
-.blk { display: grid; gap: 6px; }
-.blk-h { font-size: 10px; letter-spacing: .07em; text-transform: uppercase; color: var(--orca-muted-foreground); }
+.blk { display: grid; gap: 8px; }
+.blk-h { font-size: 12px; color: var(--orca-muted-foreground); }
 .blk-b { white-space: pre-wrap; }
-.gist { background: var(--orca-background); border-radius: 6px; padding: 9px 11px; border-left: 3px solid var(--st-needs); white-space: pre-wrap; }
-.waitbox { background: var(--orca-background); border-radius: 6px; padding: 9px 11px; border-left: 3px solid var(--st-waiting); white-space: pre-wrap; }
-.tl { display: grid; }
-.ev { display: grid; grid-template-columns: 74px 14px minmax(0, 1fr); gap: 8px; padding-bottom: 12px; }
-.ev .when { font-family: var(--orca-font-mono, monospace); color: var(--orca-muted-foreground); font-size: 11px; }
-.ev .rail { position: relative; }
-.ev .rail::before { content: ""; position: absolute; left: 6px; top: 6px; bottom: -12px; width: 1px; background: var(--orca-border); }
-.ev:last-child .rail::before { display: none; }
-.ev .rail i { position: absolute; left: 2px; top: 5px; width: 9px; height: 9px; border-radius: 50%; background: var(--orca-border); }
-.ev.owner .rail i { background: var(--st-needs); }
-.ev.status .rail i { background: transparent; border: 1px solid var(--orca-muted-foreground); }
-.ev .what { min-width: 0; white-space: pre-wrap; word-break: break-word; }
-.ev .who { color: var(--orca-muted-foreground); font-size: 11px; display: block; }
-.ev.status .what { color: var(--orca-muted-foreground); }
-.older { all: unset; cursor: pointer; color: var(--st-progress); font-size: 11px; margin: 0 0 10px 96px; }
+.gist { background: var(--orca-card); border: 1px solid var(--orca-border); border-radius: 10px; padding: 9px 12px; border-left: 3px solid var(--st-needs); white-space: pre-wrap; }
+.waitbox { background: var(--orca-card); border: 1px solid var(--orca-border); border-radius: 10px; padding: 9px 12px; border-left: 3px solid var(--st-waiting); white-space: pre-wrap; }
+/* Activity: one rounded card per event, an avatar on the left, a thin line joining the cards. */
+.tl { display: grid; gap: 12px; }
+.ev, .ev-q { position: relative; display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; align-items: start; background: var(--orca-card); border: 1px solid var(--orca-border); border-radius: 10px; padding: 11px 13px; }
+.tl > .ev + .ev::before, .tl > .ev + .ev-q::before, .tl > .older + .ev::before { content: ""; position: absolute; left: 24px; top: -13px; height: 12px; width: 1px; background: var(--orca-border); }
+.ev.ask, .ev-q { border-color: color-mix(in srgb, var(--st-needs) 45%, var(--orca-border)); }
+.ev.owner { background: color-mix(in srgb, var(--orca-accent, var(--orca-card)) 60%, var(--orca-card)); }
+.av { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font-size: 11px; font-weight: 700; color: #fff; background: hsl(var(--hue, 200) 42% 44%); flex: none; }
+.av.owner { background: var(--orca-muted-foreground); color: var(--orca-background); border-radius: 50%; }
+.ev-b { min-width: 0; display: grid; gap: 6px; }
+.ev-h { display: flex; gap: 10px; align-items: baseline; }
+.ev-h .line { flex: 1; min-width: 0; line-height: 1.5; }
+.ev-h .who { font-weight: 700; }
+.ev-h .what { color: var(--orca-muted-foreground); }
+.ev-h .when { color: var(--orca-muted-foreground); font-size: 11px; white-space: nowrap; }
+.ev-h .tag { font-size: 10px; border: 1px solid var(--orca-border); border-radius: 4px; padding: 0 5px; color: var(--orca-muted-foreground); }
+.md { word-break: break-word; line-height: 1.6; display: grid; gap: 6px; }
+.md p, .md ul, .md ol, .md pre, .md blockquote { margin: 0; }
+.md ul, .md ol { padding-left: 1.3em; }
+.md .mdh { font-weight: 700; }
+.md code { font-family: var(--orca-font-mono, monospace); font-size: .92em; background: var(--orca-muted); border-radius: 3px; padding: 0 3px; }
+.md pre { font-family: var(--orca-font-mono, monospace); font-size: 11px; background: var(--orca-background); border: 1px solid var(--orca-border); border-radius: 6px; padding: 7px 9px; white-space: pre-wrap; }
+.md blockquote { border-left: 2px solid var(--orca-border); padding-left: 8px; color: var(--orca-muted-foreground); }
+.older { all: unset; cursor: pointer; color: var(--st-progress); font-size: 11px; justify-self: start; }
 .note { color: var(--orca-muted-foreground); font-size: 11px; }
-.f-foot { border-top: 1px solid var(--orca-border); padding: 10px 14px 12px; background: var(--orca-card); display: grid; gap: 8px; max-height: 40vh; overflow-y: auto; }
+.f-foot { padding: 10px 16px 12px; display: grid; gap: 6px; max-height: 40vh; overflow-y: auto; }
 .f-foot[hidden] { display: none !important; }
-.q { font-weight: 500; }
+.qa { display: grid; gap: 7px; margin-top: 2px; }
+.q { font-weight: 600; }
 .opts { display: flex; flex-wrap: wrap; gap: 6px; }
-.opt { font-size: 11.5px; background: var(--orca-background); border: 1px solid var(--orca-border); border-radius: 5px; padding: 5px 10px; display: inline-flex; gap: 6px; align-items: baseline; }
+.opt { all: unset; box-sizing: border-box; cursor: pointer; font-size: 12px; background: var(--orca-background); border: 1px solid var(--orca-border); border-radius: 8px; padding: 6px 10px; display: inline-flex; gap: 6px; align-items: baseline; flex-wrap: wrap; max-width: 100%; }
+.opt:hover:not(:disabled) { border-color: color-mix(in srgb, var(--orca-foreground) 35%, var(--orca-border)); }
+.opt .n { font-family: var(--orca-font-mono, monospace); font-size: 10px; color: var(--orca-muted-foreground); }
 .opt.rec { border-color: color-mix(in srgb, var(--st-needs) 70%, var(--orca-border)); }
-.opt .tag { font-size: 9px; color: var(--st-needs); border: 1px solid currentColor; border-radius: 3px; padding: 0 4px; }
-.opt .detail { color: var(--orca-muted-foreground); font-size: 10.5px; }
-.opt:disabled, .free:disabled, .send:disabled { opacity: .6; cursor: not-allowed; }
-.footrow { display: flex; gap: 8px; align-items: center; }
-.free { font-size: 11.5px; flex: 1; min-width: 0; background: var(--orca-background); border: 1px solid var(--orca-input); border-radius: 5px; padding: 6px 9px; color: inherit; font-family: inherit; }
+.opt .tag { font-size: 10px; color: var(--st-needs); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
+.opt .detail { color: var(--orca-muted-foreground); font-size: 11px; flex-basis: 100%; }
+.opt[aria-pressed="true"] { background: color-mix(in srgb, var(--st-needs) 22%, var(--orca-background)); border-color: var(--st-needs); }
+.opt:disabled, .free:disabled, .send:disabled { opacity: .55; cursor: not-allowed; }
+/* The comment box, pinned at the bottom: text above, "+" left, position, a round Send right. */
+.composer { border: 1px solid var(--orca-border); border-radius: 12px; background: var(--orca-card); padding: 8px 10px 6px; display: grid; gap: 4px; }
+.composer:focus-within { border-color: color-mix(in srgb, var(--orca-ring) 70%, var(--orca-border)); }
+.free { all: unset; box-sizing: border-box; font-size: 12.5px; min-height: 36px; max-height: 160px; overflow-y: auto; resize: none; padding: 4px 2px; color: inherit; font-family: inherit; white-space: pre-wrap; field-sizing: content; }
+.free::placeholder { color: var(--orca-muted-foreground); }
+.cbar { display: flex; align-items: center; gap: 8px; }
+.cbar .stepper { margin-left: auto; }
 .send { font-size: 11.5px; background: var(--st-needs); color: #1b1f1e; border: 0; border-radius: 5px; padding: 6px 14px; font-weight: 700; white-space: nowrap; cursor: pointer; }
-.send:focus-visible { outline: 2px solid var(--orca-ring); outline-offset: 1px; }
+.send:focus-visible, .opt:focus-visible { outline: 2px solid var(--orca-ring); outline-offset: 1px; }
+.send.plus { all: unset; cursor: pointer; width: 26px; height: 26px; display: grid; place-items: center; font-size: 18px; line-height: 1; border-radius: 6px; color: var(--orca-foreground); }
+.send.plus:hover { background: var(--orca-accent); }
+.send.round { width: 28px; height: 28px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: var(--orca-foreground); color: var(--orca-background); }
+.send.round:disabled { background: var(--orca-muted); color: var(--orca-muted-foreground); opacity: 1; }
+.send.round svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2.2; }
 .footnote { color: var(--orca-muted-foreground); font-size: 10.5px; }
+.footnote.result:empty { display: none; }
 .choices { margin: 0; padding-left: 1.2em; display: grid; gap: 3px; }
 .choices li { line-height: 1.5; }
 .choices .detail { color: var(--orca-muted-foreground); font-size: 10.5px; margin-left: 6px; }
 .badge { font-size: 9.5px; color: var(--st-needs); border: 1px solid currentColor; border-radius: 3px; padding: 0 4px; margin-left: 6px; }
 .footbar { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
-.opt { cursor: pointer; }
-.opt[aria-pressed="true"] { background: color-mix(in srgb, var(--st-needs) 24%, var(--orca-background)); }
-.opt:focus-visible, .free:focus-visible { outline: 2px solid var(--orca-ring); }
+.free:focus-visible { outline: none; }
 .sent { color: var(--st-done); font-size: 11px; }
 .notice { display: flex; gap: 10px; align-items: center; margin: 8px 14px 0; padding: 8px 12px; border-radius: 6px;
   background: color-mix(in srgb, var(--st-progress) 16%, var(--orca-card)); border: 1px solid color-mix(in srgb, var(--st-progress) 45%, var(--orca-border)); }
@@ -246,7 +291,8 @@ button { font: inherit; color: inherit; }
 const ICON = {
   prev: 'M15 6l-6 6 6 6',
   next: 'M9 6l6 6-6 6',
-  close: 'M6 6l12 12M18 6L6 18'
+  close: 'M6 6l12 12M18 6L6 18',
+  up: 'M12 19V5M6 11l6-6 6 6'
 }
 
 function stamp(at: number): string {
@@ -342,7 +388,9 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
   // Words can carry error messages and names: ids in them are hidden too.
   const t: Translate = (key, vars) => hideIds(translate(key, vars))
   const relativeTime = (at: number, when: number): string => relative(t, at, when)
-  doc.documentElement.lang = langOf(deps.locale)
+  doc.documentElement.lang = htmlLang(langOf(deps.locale))
+  /** Status names in Orca's language (English names in en and ja, as Orca shows them). */
+  const statusLabel = (status: ItemStatus): string => t(`st_${status}` as MessageKey)
 
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] => {
     const node = doc.createElement(tag)
@@ -422,25 +470,34 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
   float.setAttribute('role', 'dialog')
   float.setAttribute('aria-modal', 'true')
   float.setAttribute('aria-labelledby', 'f-title')
+  // Local fork: drawn like Orca's own item screen: "#n title", then the status badge, "Item n · chat"
+  // and the time; the info rows; the activity as cards; a comment box pinned at the bottom.
   const head = el('div', 'f-head')
   const top = el('div', 'f-top')
-  const fBot = el('span', 'botchip')
-  const fNum = el('span')
-  const fStatus = el('span', 'st')
-  const fUpdated = el('span')
+  const fNum = el('span', 'f-num')
+  const fTitle = el('h1', 'f-title')
+  fTitle.id = 'f-title'
   const controls = el('span', 'sp')
   const prev = svgButton('ibtn', ICON.prev, t('previous'))
   const next = svgButton('ibtn', ICON.next, t('next'))
+  const position = el('span', 'pos')
   const closeButton = svgButton('ibtn', ICON.close, t('close'))
-  controls.append(prev, next, el('span', 'esc', 'Esc'), closeButton)
-  top.append(fBot, fNum, fStatus, fUpdated, controls)
-  const fTitle = el('h1', 'f-title')
-  fTitle.id = 'f-title'
-  head.append(top, fTitle)
+  const stepper = el('span', 'stepper')
+  stepper.append(position, prev, next)
+  controls.append(stepper, el('span', 'esc', 'Esc'), closeButton)
+  const titleRow = el('div', 'f-titlerow')
+  titleRow.append(fNum, fTitle)
+  top.append(titleRow, controls)
+  const meta = el('div', 'f-meta')
+  const fStatus = el('span', 'st')
+  const fWhere = el('span', 'f-where')
+  const fUpdated = el('span', 'f-when')
+  meta.append(fStatus, fWhere, fUpdated)
+  head.append(top, meta)
   const body = el('div', 'f-body')
   const main = el('div', 'f-main')
   const side = el('dl', 'f-side')
-  body.append(main, side)
+  body.append(side, main)
   const foot = el('div', 'f-foot')
   foot.hidden = true
   float.append(head, body, foot)
@@ -482,8 +539,17 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
   const detailOf = new Map<number, { lastEventId: string | null; value: ItemDetail }>()
   const olderShown = new Set<number>()
   let detailError: string | null = null
-  /** Answer-in-place drafts per item: picked replies per decision, and the free text. */
-  const drafts = new Map<number, { picks: Map<number, Set<number>>; text: string; sent: boolean }>()
+  /** Answer-in-place drafts per item: the comment box's text, and whether a message went out. */
+  const drafts = new Map<number, { text: string; sent: boolean }>()
+  const draftOf = (item: BoardItem): { text: string; sent: boolean } => {
+    const draft = drafts.get(item.number) ?? { text: '', sent: false }
+    drafts.set(item.number, draft)
+    return draft
+  }
+  /** Local fork: per item, the reply last sent with a press ("decision:reply"), drawn pressed. */
+  const sentPick = new Map<number, string>()
+  /** A message to a bot is on its way: presses and Send wait. */
+  let sending = false
   const answerInPlace = (): boolean => !!deps.answer && (snapshot?.answer.available === true || deps.answerPreview === true)
   let detailToken = 0
   let edits: RequestEdits = deps.edits ?? NO_EDITS
@@ -519,14 +585,14 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     // Not started first, closed last. Planned is left out while no bot has a planned Item.
     const cols: Column[] = []
     if (snapshot && snapshot.counts.planned > 0) {
-      cols.push({ status: 'planned', label: STATUS_LABEL.planned, color: STATUS_COLOR.planned })
+      cols.push({ status: 'planned', label: statusLabel('planned'), color: STATUS_COLOR.planned })
     }
     cols.push(
-      { status: 'needs_you', label: STATUS_LABEL.needs_you, color: STATUS_COLOR.needs_you },
-      { status: 'in_progress', label: STATUS_LABEL.in_progress, color: STATUS_COLOR.in_progress },
-      { status: 'waiting', label: STATUS_LABEL.waiting, color: STATUS_COLOR.waiting },
-      { status: 'done', label: STATUS_LABEL.done, color: STATUS_COLOR.done, recent: RECENT_CLOSED },
-      { status: 'canceled', label: STATUS_LABEL.canceled, color: STATUS_COLOR.canceled, recent: RECENT_CLOSED }
+      { status: 'needs_you', label: statusLabel('needs_you'), color: STATUS_COLOR.needs_you },
+      { status: 'in_progress', label: statusLabel('in_progress'), color: STATUS_COLOR.in_progress },
+      { status: 'waiting', label: statusLabel('waiting'), color: STATUS_COLOR.waiting },
+      { status: 'done', label: statusLabel('done'), color: STATUS_COLOR.done, recent: RECENT_CLOSED },
+      { status: 'canceled', label: statusLabel('canceled'), color: STATUS_COLOR.canceled, recent: RECENT_CLOSED }
     )
     return cols
   }
@@ -1250,46 +1316,317 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     side.append(el('dt', undefined, term), dd)
   }
 
-  function eventRow(event: ItemEvent): HTMLElement {
+  /** Orca-style times: "15:57" today, "Yesterday 15:57", else the date and time. */
+  function when(at: number): string {
+    const locale = deps.locale || 'en'
+    const date = new Date(at)
+    let time: string
+    let day: string
+    try {
+      time = date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' })
+      day = date.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' })
+    } catch {
+      return stamp(at)
+    }
+    const today = new Date(now())
+    const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+    if (at >= startOfToday) {
+      return time
+    }
+    if (at >= startOfToday - 86_400_000) {
+      return `${t('yesterday')} ${time}`
+    }
+    return `${day} ${time}`
+  }
+
+  /** A round badge with the name's first letter, coloured by the name (bots have no picture here). */
+  function avatar(name: string, owner = false): HTMLElement {
+    const badge = el('span', owner ? 'av owner' : 'av', Array.from(name.trim() || '?')[0]!.toUpperCase())
+    badge.setAttribute('aria-hidden', 'true')
+    let hash = 0
+    for (const ch of name) {
+      hash = (hash * 31 + ch.codePointAt(0)!) % 360
+    }
+    if (!owner) {
+      badge.style.setProperty('--hue', String(hash))
+    }
+    return badge
+  }
+
+  /** Inline Markdown: `code`, **bold**, *em*, [text](url). Text only: nothing is parsed as HTML. */
+  function inline(text: string): Node[] {
+    const nodes: Node[] = []
+    const pattern = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*|_[^_\s][^_]*_)|(\[[^\]]+\]\((https?:\/\/[^\s)]+)\))/g
+    let last = 0
+    for (const match of text.matchAll(pattern)) {
+      const at = match.index ?? 0
+      if (at > last) {
+        nodes.push(doc.createTextNode(hideIds(text.slice(last, at))))
+      }
+      const [whole, code, bold, em, link, url] = match
+      if (code) {
+        nodes.push(el('code', undefined, code.slice(1, -1)))
+      } else if (bold) {
+        nodes.push(el('strong', undefined, bold.slice(2, -2)))
+      } else if (em) {
+        nodes.push(el('em', undefined, em.slice(1, -1)))
+      } else if (link && url) {
+        const label = link.slice(1, link.indexOf(']('))
+        if (deps.openExternal) {
+          const button = el('button', 'linkbtn inl', label)
+          button.type = 'button'
+          button.title = url
+          button.addEventListener('click', () => deps.openExternal!(url))
+          nodes.push(button)
+        } else {
+          nodes.push(doc.createTextNode(hideIds(label)))
+        }
+      } else {
+        nodes.push(doc.createTextNode(hideIds(whole)))
+      }
+      last = at + whole.length
+    }
+    if (last < text.length) {
+      nodes.push(doc.createTextNode(hideIds(text.slice(last))))
+    }
+    return nodes
+  }
+
+  /** Block Markdown, enough for bots' comments: paragraphs, lists, headings, quotes, code blocks. */
+  function markdown(text: string): HTMLElement {
+    const box = el('div', 'md')
+    const lines = text.replace(/\r\n?/g, '\n').split('\n')
+    let para: string[] = []
+    let list: HTMLElement | null = null
+    const flush = (): void => {
+      if (para.length) {
+        const p = el('p')
+        para.forEach((line, i) => {
+          if (i > 0) {
+            p.append(el('br'))
+          }
+          p.append(...inline(line))
+        })
+        box.append(p)
+        para = []
+      }
+    }
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!
+      if (/^\s*```/.test(line)) {
+        flush()
+        list = null
+        const code: string[] = []
+        for (i++; i < lines.length && !/^\s*```/.test(lines[i]!); i++) {
+          code.push(lines[i]!)
+        }
+        box.append(el('pre', undefined, code.join('\n')))
+        continue
+      }
+      const bullet = /^\s*([-*+]|\d+[.)])\s+(.*)$/.exec(line)
+      if (bullet) {
+        flush()
+        const ordered = /\d/.test(bullet[1]!)
+        if (!list || list.tagName !== (ordered ? 'OL' : 'UL')) {
+          list = el(ordered ? 'ol' : 'ul')
+          box.append(list)
+        }
+        const li = el('li')
+        li.append(...inline(bullet[2]!))
+        list.append(li)
+        continue
+      }
+      list = null
+      if (line.trim() === '') {
+        flush()
+        continue
+      }
+      const heading = /^\s*#{1,6}\s+(.*)$/.exec(line)
+      if (heading) {
+        flush()
+        const h = el('div', 'mdh')
+        h.append(...inline(heading[1]!))
+        box.append(h)
+        continue
+      }
+      const quote = /^\s*>\s?(.*)$/.exec(line)
+      if (quote) {
+        flush()
+        const q = el('blockquote')
+        q.append(...inline(quote[1]!))
+        box.append(q)
+        continue
+      }
+      para.push(line)
+    }
+    flush()
+    return box
+  }
+
+  /** A status as Orca draws it in a sentence: its icon and name. */
+  function statusChip(value: string | null | undefined): HTMLElement {
+    const status = (value ?? '').replace(/-/g, '_') as ItemStatus
+    const known = status in STATUS_COLOR
+    const chip = el('span', 'chip', known ? statusLabel(status) : (value ?? '—'))
+    if (known) {
+      chip.dataset.status = status
+      chip.style.setProperty('--st', STATUS_COLOR[status])
+    }
+    return chip
+  }
+
+  /** The asked question's replies as buttons: a press sends that reply to the bot at once. */
+  function questionOptions(item: BoardItem, decisions: readonly Decision[]): HTMLElement {
+    const wrap = el('div', 'qa')
+    let ordinal = 0
+    for (const decision of decisions) {
+      wrap.append(el('div', 'q', decision.question))
+      const options = el('div', 'opts')
+      for (const reply of decision.replies) {
+        ordinal += 1
+        const option = el('button', reply.recommended ? 'opt rec' : 'opt')
+        option.type = 'button'
+        option.dataset.ordinal = String(ordinal)
+        option.title = t('replyWith', { bot: item.bot.name })
+        option.setAttribute('aria-pressed', sentPick.get(item.number) === `${decision.index}:${reply.index}` ? 'true' : 'false')
+        option.append(el('span', 'n', String(ordinal)), el('span', undefined, reply.label))
+        if (reply.recommended) {
+          option.append(el('span', 'tag', t('recommended')))
+        }
+        if (reply.detail) {
+          option.append(el('span', 'detail', reply.detail))
+        }
+        option.addEventListener('click', () => {
+          sendAnswer(item, [{ decision: decision.index, replies: [reply.index] }], '', `${decision.index}:${reply.index}`)
+        })
+        options.append(option)
+      }
+      wrap.append(options)
+    }
+    return wrap
+  }
+
+  /** The one event card: avatar, name, what happened, time; comments' text as Markdown. */
+  function eventRow(event: ItemEvent, item: BoardItem, liveAsk: string | null): HTMLElement {
     const owner = event.actor.kind === 'owner'
-    const row = el('div', `ev${owner ? ' owner' : ''}${event.kind === 'status' ? ' status' : ''}`)
-    const words = eventWords(event, t)
-    const rail = el('span', 'rail')
-    rail.append(el('i'))
-    const what = el('span', 'what')
-    what.append(el('span', 'who', words.who), hideIds(words.what))
-    row.append(el('span', 'when', stamp(event.at)), rail, what)
+    const name = owner ? t('you') : event.actor.kind === 'bot' ? (event.actor.botName ?? 'bot') : '?'
+    const kind = event.kind === 'status' ? ' status' : event.kind === 'made' || event.kind === 'linked' ? ' quiet' : ''
+    const row = el('div', `ev${owner ? ' owner' : ''}${kind}${event.ask ? ' ask' : ''}`)
+    const evBody = el('div', 'ev-b')
+    const top = el('div', 'ev-h')
+    const line = el('span', 'line')
+    line.append(el('b', 'who', name))
+    const sentence = (key: MessageKey, chip?: HTMLElement): void => {
+      line.append(' ', el('span', 'what', t(key)))
+      if (chip) {
+        line.append(' ', chip)
+      }
+    }
+    let bodyText: string | null = null
+    switch (event.kind) {
+      case 'status': {
+        const to = event.status?.to.replace(/-/g, '_')
+        if (to === 'done') {
+          sentence('evMarkedDone', statusChip('done'))
+        } else if (to === 'canceled') {
+          sentence('evMarkedCanceled', statusChip('canceled'))
+        } else {
+          sentence('evMovedTo', statusChip(event.status?.to))
+        }
+        bodyText = event.status?.note ?? null
+        break
+      }
+      case 'made':
+        sentence('evMadeLine')
+        break
+      case 'linked':
+        sentence('evLinkedLine')
+        bodyText = (event.links ?? []).map((link) => `- ${linkWords(link)}`).join('\n')
+        break
+      default:
+        if (event.answers) {
+          line.append(' ', el('span', 'tag', t('evAnswer')))
+        }
+        bodyText = event.ask ? event.ask.context : (event.text ?? event.kind)
+    }
+    top.append(line, el('span', 'when', when(event.at)))
+    evBody.append(top)
+    if (bodyText) {
+      evBody.append(markdown(bodyText))
+    }
+    if (event.ask) {
+      const live = answerInPlace() && item.status === 'needs_you' && !!item.question && liveAsk === event.id
+      if (live) {
+        // The question waiting on the owner: its replies to press, as in Orca.
+        evBody.append(questionOptions(item, item.question!.decisions))
+      } else {
+        evBody.append(
+          markdown(
+            event.ask.decisions
+              .map((decision) => `**${decision.question}**\n${decision.replies.map((reply) => `- ${reply.label}${reply.recommended ? t('recommendedInline') : ''}`).join('\n')}`)
+              .join('\n\n')
+          )
+        )
+      }
+    }
+    if (event.images) {
+      evBody.append(el('div', 'note', t('images', { n: event.images })))
+    }
+    row.append(avatar(name, owner), evBody)
     return row
   }
 
   function renderTimeline(item: BoardItem): HTMLElement {
     const timeline = el('div', 'tl')
     const cached = detailOf.get(item.number)
+    const events = cached?.value.events ?? []
     if (!cached) {
       timeline.append(el('div', 'note', detailError ?? t('historyLoading')))
-      return timeline
+    } else {
+      const hidden = olderShown.has(item.number) ? 0 : Math.max(0, events.length - RECENT_EVENTS)
+      if (hidden > 0) {
+        const older = el('button', 'older', t('olderEvents', { n: hidden }))
+        older.type = 'button'
+        older.addEventListener('click', () => {
+          olderShown.add(item.number)
+          const replaced = renderTimeline(item)
+          timeline.replaceWith(replaced)
+          replaced.querySelector<HTMLElement>('.ev')?.setAttribute('tabindex', '-1')
+          replaced.querySelector<HTMLElement>('.ev')?.focus()
+        })
+        timeline.append(older)
+      }
+      // The card that takes the replies: the event that asked, else the newest ask in the history.
+      const asks = events.filter((event) => event.ask)
+      const liveAsk = asks.find((event) => event.id === item.question?.eventId)?.id ?? asks.at(-1)?.id ?? null
+      timeline.append(...events.slice(hidden).map((event) => eventRow(event, item, liveAsk)))
     }
-    const events = cached.value.events
-    const hidden = olderShown.has(item.number) ? 0 : Math.max(0, events.length - RECENT_EVENTS)
-    if (hidden > 0) {
-      const older = el('button', 'older', t('olderEvents', { n: hidden }))
-      older.type = 'button'
-      older.addEventListener('click', () => {
-        olderShown.add(item.number)
-        const replaced = renderTimeline(item)
-        timeline.replaceWith(replaced)
-        replaced.querySelector<HTMLElement>('.ev')?.setAttribute('tabindex', '-1')
-        replaced.querySelector<HTMLElement>('.ev')?.focus()
-      })
-      timeline.append(older)
+    // The question waiting on the owner, when its event isn't drawn (history loading, or older).
+    const question = item.question
+    if (answerInPlace() && item.status === 'needs_you' && question && !timeline.querySelector('.opt')) {
+      const card = el('div', 'ev-q ask')
+      const qBody = el('div', 'ev-b')
+      const top = el('div', 'ev-h')
+      const line = el('span', 'line')
+      line.append(el('b', 'who', item.bot.name))
+      top.append(line, el('span', 'when', when(item.lastActivityAt)))
+      qBody.append(top)
+      if (question.gist) {
+        qBody.append(markdown(question.gist))
+      }
+      qBody.append(questionOptions(item, question.decisions))
+      card.append(avatar(item.bot.name), qBody)
+      timeline.append(card)
     }
-    timeline.append(...events.slice(hidden).map(eventRow))
     return timeline
   }
 
   function renderFoot(item: BoardItem): void {
     foot.replaceChildren()
-    // Local fork: with answering on, every item has the text box (replies only for Needs you).
+    // Prev/next live in the head unless the comment box takes them (as in Orca).
+    controls.prepend(stepper)
+    // Local fork: with answering on, every item has the comment box (replies only for Needs you,
+    // on the question's card in the activity).
     if (answerInPlace()) {
       foot.hidden = false
       renderAnswerInPlace(item)
@@ -1304,34 +1641,41 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
   }
 
   /** "Answer in Orca ↗": the bot's screen (or, in this fork, the item itself) in Orca. */
-  function goButton(item: BoardItem): { go: HTMLButtonElement; result: HTMLElement } {
-    const go = el('button', 'send go', t('goAnswer'))
-    go.type = 'button'
-    go.title = t('goAnswerTitle', { bot: item.bot.name })
-    const result = el('div', 'footnote')
-    result.setAttribute('role', 'status')
-    go.addEventListener('click', () => {
-      go.disabled = true
+  function openInOrca(item: BoardItem, button: HTMLButtonElement | null): void {
+    if (!deps.openBot) {
+      return
+    }
+    const result = foot.querySelector<HTMLElement>('.result')
+    if (button) {
+      button.disabled = true
+    }
+    if (result) {
       result.textContent = t('opening', { bot: item.bot.name })
-      deps.openBot!(item).then(
-        ({ via }) => {
-          // The bot's screen is where the answer happens now: close the box and say what to do there.
-          close()
-          noticeText.textContent =
-            via === 'item'
-              ? t('openedItem', { bot: item.bot.name, n: item.number })
-              : via === 'workspace'
-                ? t('openedGuide', { bot: item.bot.name, n: item.number })
-                : t('openedLink', { bot: item.bot.name, n: item.number })
-          notice.hidden = false
-        },
-        (error: unknown) => {
-          go.disabled = false
-          result.textContent = t('openFailed', { error: error instanceof Error ? error.message : String(error) })
+    }
+    deps.openBot(item).then(
+      ({ via }) => {
+        // The bot's screen is where the answer happens now: close the box and say what to do there.
+        close()
+        noticeText.textContent =
+          via === 'item'
+            ? t('openedItem', { bot: item.bot.name, n: item.number })
+            : via === 'workspace'
+              ? t('openedGuide', { bot: item.bot.name, n: item.number })
+              : t('openedLink', { bot: item.bot.name, n: item.number })
+        notice.hidden = false
+      },
+      (error: unknown) => {
+        if (button) {
+          button.disabled = false
         }
-      )
-    })
-    return { go, result }
+        const words = t('openFailed', { error: error instanceof Error ? error.message : String(error) })
+        if (result) {
+          result.textContent = words
+        } else {
+          showProblem('err', words)
+        }
+      }
+    )
   }
 
   /** Until Orca lets a plugin answer as the owner: the questions and their replies to read, and one
@@ -1355,7 +1699,12 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     const bar = el('div', 'footbar')
     bar.append(el('div', 'footnote', t('answerHere')))
     if (deps.openBot) {
-      const { go, result } = goButton(item)
+      const go = el('button', 'send go', t('goAnswer'))
+      go.type = 'button'
+      go.title = t('goAnswerTitle', { bot: item.bot.name })
+      go.addEventListener('click', () => openInOrca(item, go))
+      const result = el('div', 'footnote result')
+      result.setAttribute('role', 'status')
       bar.append(go)
       foot.append(bar, result)
     } else {
@@ -1363,115 +1712,108 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     }
   }
 
-  /** The answer-in-place UI, kept for when Orca lets plugins answer (stablyai/orca#48010; see
-   *  docs/answer-in-place.md): reply buttons per decision, free text, Send, 1–9 and ⌘/Ctrl+Enter. */
-  function renderAnswerInPlace(item: BoardItem): void {
-    const draft = drafts.get(item.number) ?? { picks: new Map<number, Set<number>>(), text: '', sent: false }
-    drafts.set(item.number, draft)
-    // Local fork: after a send the box stays ready for another message; the item itself changes
-    // only once the bot acts on it.
-    if (draft.sent) {
-      foot.append(el('div', 'sent', t('sent', { bot: item.bot.name })))
+  /** Local fork: sends the owner's reply (a pressed reply, or the comment box's text) to the bot. */
+  function sendAnswer(item: BoardItem, picks: AnswerInput['picks'], text: string, pickKey: string | null): void {
+    if (!deps.answer || sending) {
+      return
     }
-    const decisions = item.status === 'needs_you' ? (item.question?.decisions ?? []) : []
-    let ordinal = 0
-    for (const decision of decisions) {
-      foot.append(el('div', 'q', decision.question))
-      const options = el('div', 'opts')
-      for (const reply of decision.replies) {
-        ordinal += 1
-        const picked = draft.picks.get(decision.index)?.has(reply.index) ?? false
-        const option = el('button', reply.recommended ? 'opt rec' : 'opt')
-        option.type = 'button'
-        option.dataset.ordinal = String(ordinal)
-        option.setAttribute('aria-pressed', picked ? 'true' : 'false')
-        option.append(el('span', undefined, `${ordinal}. ${reply.label}`))
-        if (reply.detail) {
-          option.append(el('span', 'detail', reply.detail))
-        }
-        if (reply.recommended) {
-          option.append(el('span', 'tag', t('recommended')))
-        }
-        option.addEventListener('click', () => {
-          const set = draft.picks.get(decision.index) ?? new Set<number>()
-          if (set.has(reply.index)) {
-            set.delete(reply.index)
-          } else {
-            if (!decision.multi) {
-              set.clear()
-            }
-            set.add(reply.index)
+    sending = true
+    const busy = (on: boolean): void => {
+      float.querySelectorAll<HTMLButtonElement>('.opt, .send.round').forEach((button) => {
+        button.disabled = on || (button.classList.contains('round') && !draftOf(item).text.trim())
+      })
+    }
+    busy(true)
+    const result = foot.querySelector<HTMLElement>('.result')
+    if (result) {
+      result.textContent = t('sending')
+    }
+    deps
+      .answer(item, { number: item.number, questionId: item.question?.eventId ?? null, picks, text })
+      .then(
+        () => {
+          sending = false
+          const draft = draftOf(item)
+          draft.sent = true
+          if (text) {
+            draft.text = ''
           }
-          draft.picks.set(decision.index, set)
-          renderFoot(item)
-          foot.querySelector<HTMLElement>(`.opt[data-ordinal="${option.dataset.ordinal}"]`)?.focus()
-        })
-        options.append(option)
-      }
-      foot.append(options)
-    }
-    const row = el('div', 'footrow')
-    const free = el('input', 'free')
+          if (pickKey) {
+            sentPick.set(item.number, pickKey)
+          }
+          if (current?.number === item.number && !scrim.hidden) {
+            renderFoot(item)
+            main.querySelector('.tl')?.replaceWith(renderTimeline(item))
+          }
+        },
+        (error: unknown) => {
+          // The owner's words stay in the box, to send again.
+          sending = false
+          busy(false)
+          const box = foot.querySelector<HTMLElement>('.result')
+          if (box) {
+            box.textContent = t('sendFailed', { error: error instanceof Error ? error.message : String(error) })
+          }
+        }
+      )
+  }
+
+  /** The comment box, as Orca's: text, "+" (opens the item in Orca), position, a round Send. Replies
+   *  to a question are buttons on its card in the activity; 1–9 press them, ⌘/Ctrl+Enter sends. */
+  function renderAnswerInPlace(item: BoardItem): void {
+    const draft = draftOf(item)
+    const composer = el('div', 'composer')
+    const free = el('textarea', 'free')
+    free.rows = 1
     free.setAttribute('aria-label', t('freeLabel'))
     free.placeholder = t('freePlaceholder')
     free.value = draft.text
-    const send = el('button', 'send', t('send'))
-    send.type = 'button'
-    const ready = (): boolean => draft.text.trim() !== '' || [...draft.picks.values()].some((set) => set.size > 0)
-    send.disabled = !ready()
+    const cbar = el('div', 'cbar')
+    const send = svgButton('send round', ICON.up, t('sendTo', { bot: item.bot.name }))
+    send.disabled = sending || draft.text.trim() === ''
     free.addEventListener('input', () => {
       draft.text = free.value
-      send.disabled = !ready()
+      send.disabled = sending || draft.text.trim() === ''
     })
-    const result = el('div', 'footnote')
-    result.setAttribute('role', 'status')
-    send.addEventListener('click', () => {
-      if (!ready() || !deps.answer) {
-        return
+    free.addEventListener('keydown', (event) => {
+      // Enter sends, Shift+Enter is a new line; never mid-conversion (IME).
+      if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.isComposing) {
+        event.preventDefault()
+        send.click()
       }
-      send.disabled = true
-      deps
-        .answer(item, {
-          number: item.number,
-          questionId: item.question?.eventId ?? null,
-          picks: decisions
-            .map((decision) => ({ decision: decision.index, replies: [...(draft.picks.get(decision.index) ?? [])] }))
-            .filter((pick) => pick.replies.length > 0),
-          text: draft.text.trim()
-        })
-        .then(
-          () => {
-            draft.sent = true
-            draft.text = ''
-            draft.picks.clear()
-            renderFoot(item)
-          },
-          (error: unknown) => {
-            // The owner's picks and words stay in the draft, to send again.
-            send.disabled = false
-            result.textContent = t('sendFailed', { error: error instanceof Error ? error.message : String(error) })
-          }
-        )
     })
-    row.append(free, send)
-    const bar = el('div', 'footbar')
-    bar.append(el('div', 'footnote', t('botMessageNote', { bot: item.bot.name })))
+    send.addEventListener('click', () => {
+      const text = draft.text.trim()
+      if (text) {
+        sendAnswer(item, [], text, null)
+      }
+    })
     if (deps.openBot) {
-      const opened = goButton(item)
-      bar.append(opened.go)
-      foot.append(row, result, bar, opened.result)
-    } else {
-      foot.append(row, result, bar)
+      const plus = el('button', 'send go plus', '+')
+      plus.type = 'button'
+      plus.setAttribute('aria-label', t('goAnswer'))
+      plus.title = t('goAnswerTitle', { bot: item.bot.name })
+      plus.addEventListener('click', () => openInOrca(item, plus))
+      cbar.append(plus)
     }
+    cbar.append(stepper, send)
+    composer.append(free, cbar)
+    const result = el('div', 'footnote result')
+    result.setAttribute('role', 'status')
+    if (draft.sent) {
+      result.append(el('span', 'sent', t('sent', { bot: item.bot.name })))
+    }
+    foot.append(composer, result, el('div', 'footnote', t('botMessageNote', { bot: item.bot.name })))
   }
 
   function renderBox(item: BoardItem, resetScroll: boolean): void {
     current = item
-    fBot.textContent = item.bot.name
     fNum.textContent = `#${item.number}`
-    fStatus.textContent = STATUS_LABEL[item.status]
-    fStatus.style.background = STATUS_COLOR[item.status]
-    fUpdated.textContent = t('updated', { when: relativeTime(item.lastActivityAt, now()) })
+    fStatus.textContent = statusLabel(item.status)
+    fStatus.dataset.status = item.status
+    fStatus.style.setProperty('--st', STATUS_COLOR[item.status])
+    fWhere.textContent = hideIds([t('itemOf', { n: item.number }), item.chat ? item.chat.title || item.chat.kind : ''].filter(Boolean).join(' · '))
+    fUpdated.textContent = when(item.lastActivityAt)
     fTitle.textContent = hideIds(item.title)
 
     main.replaceChildren()
@@ -1484,18 +1826,29 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     if (item.description) {
       main.append(block(t('description'), el('div', 'blk-b', item.description)))
     }
-    if (item.doneMeans) {
-      main.append(block(t('doneMeans'), el('div', 'blk-b', item.doneMeans)))
-    }
     if (item.closeNote) {
       main.append(block(item.status === 'canceled' ? t('cancelReason') : t('closeNote'), el('div', 'blk-b', item.closeNote)))
     }
     main.append(block(t('history'), renderTimeline(item)))
 
     side.replaceChildren()
-    sideRow(t('status'), STATUS_LABEL[item.status])
-    sideRow(t('bot'), item.madeBy ? t('madeBy', { bot: item.bot.name, maker: item.madeBy.name }) : item.bot.name)
-    sideRow(t('chat'), item.chat ? item.chat.title || item.chat.kind : '—')
+    const ownerRow = el('span', 'who-row')
+    ownerRow.append(avatar(item.bot.name), el('b', undefined, item.madeBy ? t('madeBy', { bot: item.bot.name, maker: item.madeBy.name }) : item.bot.name))
+    sideRow(t('owner'), ownerRow)
+    const chatName = item.chat ? item.chat.title || item.chat.kind : '—'
+    if (item.chat && deps.openBot) {
+      // Opens the item in Orca, where its chat is one press away.
+      const chat = el('button', 'linkbtn chat', `${chatName} ↗`)
+      chat.type = 'button'
+      chat.title = t('goAnswerTitle', { bot: item.bot.name })
+      chat.addEventListener('click', () => openInOrca(item, null))
+      sideRow(t('chat'), chat)
+    } else {
+      sideRow(t('chat'), chatName)
+    }
+    if (item.doneMeans) {
+      sideRow(t('doneMeans'), el('b', undefined, item.doneMeans))
+    }
     const links = el('div')
     if (item.links.length === 0) {
       links.textContent = t('none')
@@ -1543,6 +1896,7 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     const at = list.findIndex((entry) => entry.number === item.number)
     prev.disabled = at <= 0
     next.disabled = at < 0 || at >= list.length - 1
+    position.textContent = at >= 0 ? t('position', { i: at + 1, n: list.length }) : ''
   }
 
   async function loadDetail(item: BoardItem): Promise<void> {
@@ -1649,14 +2003,14 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     }
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && answerInPlace()) {
       event.preventDefault()
-      foot.querySelector<HTMLButtonElement>('.send:not(.go)')?.click()
+      foot.querySelector<HTMLButtonElement>('.send.round')?.click()
       return
     }
     if (typing) {
       return
     }
     if (/^[1-9]$/.test(event.key) && answerInPlace() && !foot.hidden) {
-      const option = foot.querySelector<HTMLButtonElement>(`.opt[data-ordinal="${event.key}"]`)
+      const option = float.querySelector<HTMLButtonElement>(`.opt[data-ordinal="${event.key}"]`)
       if (option) {
         event.preventDefault()
         option.click()
@@ -1699,7 +2053,7 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
           if (sameItem(fresh, current)) {
             // Unchanged: keep the box as it is (focus, drafts, scroll); only its time moves on.
             current = fresh
-            fUpdated.textContent = t('updated', { when: relativeTime(fresh.lastActivityAt, now()) })
+            fUpdated.textContent = when(fresh.lastActivityAt)
           } else {
             const changed = fresh.lastEventId !== current.lastEventId
             renderBox(fresh, false)

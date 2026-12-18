@@ -18,7 +18,7 @@ import {
   type RepoRow,
   type Worktree
 } from './board-file'
-import { sendAnswer } from './answer'
+import { senderTerminal, sendAnswer } from './answer'
 import { cliRunner, openWithOs, resolveOrca } from './cli'
 import { botItemUrl } from './links'
 import { langOf, translator, type Lang } from './i18n'
@@ -336,6 +336,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Local fork: the box's reply goes to the item's bot as a message. The body is written to a file
   // in the board's own folder (removed after) and passed with --body-file.
+  /** One look-up (or create) of the sending terminal at a time, so two sends never open two. */
+  let sender: Promise<string> | null = null
   orca.panels.handle('item.answer', async (input) => {
     const number = input?.number
     if (!Number.isSafeInteger(number) || number <= 0) {
@@ -345,9 +347,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!item) {
       throw new CliError(`item #${number} is not on the board`, 'not_found')
     }
-    const configured = await orca.settings.get('boardFolder')
-    const folder = join(boardFolderPath({ configured: typeof configured === 'string' ? configured : undefined }), '.replies')
-    await sendAnswer(await runner(), folder, item, input)
+    const run = await runner()
+    // The CLI sends only from a terminal: the plugin's own, in the board's folder workspace.
+    const place = await boardWorkspace(run)
+    sender ??= senderTerminal(run, orca.storage, place.workspaceId).finally(() => {
+      sender = null
+    })
+    const from = await sender
+    await sendAnswer(run, join(place.folder, '.replies'), item, input, from)
     orca.log(`sent a reply on item ${number} to ${item.bot.name}`)
     return { bot: item.bot.name }
   })

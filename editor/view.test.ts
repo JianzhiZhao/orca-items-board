@@ -155,14 +155,14 @@ test('the deep-link fallback says how to get there by hand', async () => {
   assert.match(doc.querySelector('.notice.guide')?.textContent ?? '', /If nothing changed, choose alpha under Bots on the left, then open #7/)
 })
 
-test('the answer-in-place UI behind its flag: reply buttons, digits, free text, ⌘Enter', async () => {
+test('answering on: replies are buttons on the question card; a press (or its digit) sends it', async () => {
   window = new Window()
   const doc = window.document as unknown as Document
   const board = await loadBoard(fixtureRunner(), () => 10_000)
   const sent: unknown[] = []
   view = mountBoardView(doc, {
     now: () => 10_000,
-    detail: () => new Promise(() => undefined),
+    detail: (number) => loadItemDetail(fixtureRunner(), number),
     answerPreview: true,
     answer: async (_item, input) => {
       sent.push(input)
@@ -170,40 +170,77 @@ test('the answer-in-place UI behind its flag: reply buttons, digits, free text, 
   })
   view.update(board)
   card(doc, 7).click()
-  const foot = doc.querySelector<HTMLElement>('.f-foot')!
-  const options = () => Array.from(foot.querySelectorAll<HTMLButtonElement>('.opt'))
+  await settle()
+  // The asking event's card holds the replies, the recommended one marked.
+  const ask = doc.querySelector<HTMLElement>('.tl .ev.ask')!
+  const options = () => Array.from(ask.querySelectorAll<HTMLButtonElement>('.opt'))
   assert.equal(options().length, 4)
-  const send = () => foot.querySelector<HTMLButtonElement>('.send')!
-  assert.equal(send().textContent, 'Send')
-  assert.equal(send().disabled, true)
-  // 2 picks "Wait for Monday"; 1 then replaces it (one reply per decision).
+  assert.equal(doc.querySelectorAll('.f-foot .opt').length, 0)
+  assert.ok(options()[1]!.classList.contains('rec'))
+  assert.match(options()[1]!.textContent ?? '', /Recommended/)
+  // 2 sends "Wait for Monday" at once.
   key(doc, '2')
-  assert.deepEqual(options().map((o) => o.getAttribute('aria-pressed')), ['false', 'true', 'false', 'false'])
-  key(doc, '1')
-  assert.deepEqual(options().map((o) => o.getAttribute('aria-pressed')), ['true', 'false', 'false', 'false'])
-  // A multi decision keeps several.
-  options()[2]!.click()
-  options()[3]!.click()
-  assert.deepEqual(options().map((o) => o.getAttribute('aria-pressed')), ['true', 'false', 'true', 'true'])
-  const free = foot.querySelector<HTMLInputElement>('.free')!
+  await settle()
+  assert.deepEqual(sent.splice(0), [{ number: 7, questionId: 'e72', picks: [{ decision: 0, replies: [1] }], text: '' }])
+  assert.equal(doc.querySelector('.tl .opt[data-ordinal="2"]')?.getAttribute('aria-pressed'), 'true')
+  assert.match(doc.querySelector('.f-foot')!.textContent ?? '', /Sent to alpha\./)
+  // A press on a reply of the multi question sends that one.
+  doc.querySelector<HTMLButtonElement>('.tl .opt[data-ordinal="4"]')!.click()
+  await settle()
+  assert.deepEqual(sent.splice(0), [{ number: 7, questionId: 'e72', picks: [{ decision: 1, replies: [1] }], text: '' }])
+  // The comment box: Send waits for text; Ctrl+Enter (and Enter) sends it.
+  const foot = doc.querySelector<HTMLElement>('.f-foot')!
+  const send = () => foot.querySelector<HTMLButtonElement>('.send.round')!
+  assert.equal(send().getAttribute('aria-label'), 'Send to alpha')
+  assert.equal(send().disabled, true)
+  const free = foot.querySelector<HTMLTextAreaElement>('.free')!
+  assert.equal(free.placeholder, 'Add a comment…')
   free.value = 'and tag it'
   free.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('input', { bubbles: true }))
   assert.equal(send().disabled, false)
-  const enter = new (doc.defaultView as unknown as typeof globalThis).KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })
-  free.dispatchEvent(enter)
+  free.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
   await settle()
-  assert.deepEqual(sent, [
-    {
-      number: 7,
-      questionId: 'e72',
-      picks: [
-        { decision: 0, replies: [0] },
-        { decision: 1, replies: [0, 1] }
-      ],
-      text: 'and tag it'
-    }
-  ])
-  assert.match(foot.textContent ?? '', /Sent to alpha\./)
+  assert.deepEqual(sent.splice(0), [{ number: 7, questionId: 'e72', picks: [], text: 'and tag it' }])
+  assert.equal(foot.querySelector<HTMLTextAreaElement>('.free')!.value, '')
+})
+
+test('answering on, history still loading: the question card is drawn from the item', async () => {
+  window = new Window()
+  const doc = window.document as unknown as Document
+  const board = await loadBoard(fixtureRunner(), () => 10_000)
+  view = mountBoardView(doc, { now: () => 10_000, detail: () => new Promise(() => undefined), answerPreview: true, answer: async () => undefined })
+  view.update(board)
+  card(doc, 7).click()
+  assert.equal(doc.querySelectorAll('.tl .ev-q .opt').length, 4)
+  assert.equal(doc.querySelectorAll('.tl .ev').length, 0)
+})
+
+test('Traditional Chinese for a zh locale, statuses as Orca names them', async () => {
+  window = new Window()
+  const doc = window.document as unknown as Document
+  const board = await loadBoard(fixtureRunner(), () => 10_000)
+  view = mountBoardView(doc, {
+    locale: 'zh-TW',
+    now: () => 10_000,
+    detail: (number) => loadItemDetail(fixtureRunner(), number),
+    openBot: async () => ({ via: 'item' as const }),
+    answer: async () => undefined
+  })
+  view.update(board)
+  assert.equal(doc.documentElement.lang, 'zh-Hant')
+  assert.deepEqual(
+    Array.from(doc.querySelectorAll('.col-h')).map((h) => h.textContent),
+    ['需要你1', '進行中1', '等待中1', '已完成1', '已取消1']
+  )
+  card(doc, 7).click()
+  await settle()
+  assert.equal(doc.querySelector('.f-meta .st')?.textContent, '需要你')
+  assert.match(doc.querySelector('.f-meta')?.textContent ?? '', /項目 7 · Home/)
+  assert.deepEqual(Array.from(doc.querySelectorAll('.f-side dt')).map((dt) => dt.textContent).slice(0, 2), ['負責人', '聊天'])
+  assert.equal(doc.querySelector<HTMLTextAreaElement>('.f-foot .free')?.placeholder, '新增留言…')
+  assert.match(doc.querySelector('.f-foot')?.textContent ?? '', /這會以訊息傳給 alpha，不是項目上的正式留言。/)
+  // Status changes read as sentences, as in Orca.
+  assert.ok(Array.from(doc.querySelectorAll('.ev.status .line')).some((line) => /alpha 將這個項目移到 /.test(line.textContent ?? '')))
 })
 
 test('local fork: every item has the text box (replies only for Needs you), a failed send keeps the words', async () => {
@@ -298,9 +335,10 @@ test('Tab cycles inside the box', async () => {
   await settle()
   const float = doc.querySelector('.float')!
   const nodes = Array.from(float.querySelectorAll<HTMLButtonElement>('button')).filter((b) => !b.disabled && !b.closest('[hidden]'))
-  // Close and the PR link (prev/next are disabled: Waiting has one item).
-  assert.equal(nodes.length, 2)
-  nodes[1]!.click()
+  // Close, the chat (opens the item in Orca) and the PR link (prev/next are disabled: Waiting has one item).
+  assert.equal(nodes.length, 3)
+  assert.match(nodes[1]!.textContent ?? '', /Launch/)
+  nodes[2]!.click()
   assert.deepEqual(opened.splice(0), ['https://github.com/acme/app/pull/12'])
   nodes.at(-1)!.focus()
   key(doc, 'Tab')

@@ -1,5 +1,28 @@
 # Bot Items Board
 
+> **本機 fork（0.3.0-local.1）。** 這是社群 plugin `penguinwokrs.items-board` 0.3.0（v0.3.0）
+> 的本機修改版，只給這台電腦自己用，不要推回原作者的 repo。和原版的差別：
+>
+> - **在浮動視窗直接回覆。** 每個項目的浮動視窗底部都有「新增留言…」輸入框（Enter 或
+>   Ctrl+Enter 送出，Shift+Enter 換行）。Needs you 項目的選項按鈕顯示在活動裡那則問題的卡片上，
+>   建議的選項有標記，點一下（或按 1–9）就送出。
+> - **浮動視窗改成 Orca 項目畫面的樣式**：「#編號 標題」、狀態徽章、「項目 N · chat」、負責人／
+>   聊天／完成的定義、活動卡片與連接線、Markdown 內文。配色用 Orca 的 `--orca-*` 主題變數。
+> - **繁體中文介面**：Orca 介面語言是 `zh*` 時顯示 zh-TW。
+> - **「在 Orca 中回覆 ↗」**（留言框左下的「+」，以及資訊區的聊天名稱）改開
+>   `orca://bot/<botId>?botItem=<n>`，讓 Orca 右側直接打開那個項目。
+>
+> **回覆的限制：** Orca 不讓 CLI 和 plugin 用主人的身分在項目上留言（`bots.items.owner.comment`），
+> 所以這裡送出的是**一則給擁有那個項目的 Bot 的訊息**，不是項目上的正式留言：
+> `orca orchestration send --from <plugin 的 terminal> --to bot:<botId> --item <n> --type handoff
+> --subject '主人在 Bot Items Board 回覆：<標題>' --body-file <暫存檔>`。訊息會進到擁有那個項目的 chat
+> （那個 chat 不在了就進 Home Chat）。項目本身要等 Bot 處理後才會更新。內文寫到看板資料夾裡的
+> `.replies/` 暫存檔再用 `--body-file` 傳，送完就刪；所有參數以 argv 陣列直接交給 orca，不經過 shell。
+> Orca 的 `orchestration send` 需要一個寄件的 terminal，plugin 會在自己的看板資料夾 workspace 開一個
+> 標題為「Bot Items Board」的 terminal（不切換、不搶焦點），handle 存在 plugin 自己的 storage，之後
+> 重複使用，只有它不在了才重開。要求的權限和原版相同。
+
+
 An [Orca](https://orca.dev) plugin that puts every bot's Items on this computer on one wide board,
 by status, and keeps what you need to answer a **Needs you** Item one click away: the question's
 summary, the Item's history, and the bot's suggested replies.

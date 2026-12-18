@@ -1,5 +1,7 @@
 // Local fork: the owner's reply from the board's box, sent to the item's bot as an orchestration
-// message (`orca orchestration send --to bot:<id> --item <n>`). Orca refuses the owner's comment
+// message (`orca orchestration send --to bot:<id> --item <n> --from <handle>`). The CLI needs a
+// sending terminal, and a plugin worker runs in none: the plugin keeps one terminal of its own in
+// the board's folder workspace, titled "Bot Items Board", and sends from it. Orca refuses the owner's comment
 // RPC (`bots.items.owner.comment`) to the CLI and to plugins, so this is a message to the bot, not
 // a comment recorded on the item: the item changes only once the bot acts on it.
 import { randomUUID } from 'node:crypto'
@@ -77,10 +79,12 @@ export function answerMessage(item: BoardItem, input: AnswerInput): AnswerMessag
  * The CLI call that sends it: one argv array, run without a shell. The body is only ever in the
  * file `--body-file` names, so nothing the owner wrote is read as a flag.
  */
-export function sendArgs(item: BoardItem, subject: string, bodyFile: string): string[] {
+export function sendArgs(item: BoardItem, subject: string, bodyFile: string, from: string): string[] {
   return [
     'orchestration',
     'send',
+    '--from',
+    from,
     '--to',
     `bot:${item.bot.id}`,
     '--item',
@@ -95,14 +99,63 @@ export function sendArgs(item: BoardItem, subject: string, bodyFile: string): st
   ]
 }
 
-/** Writes the body to a file of its own under `folder`, sends, and removes the file whatever happens. */
-export async function sendAnswer(run: OrcaRunner, folder: string, item: BoardItem, input: AnswerInput): Promise<void> {
+/** Where the sending terminal's handle is kept (the plugin's own storage). */
+export const SENDER_KEY = 'senderTerminal'
+export const SENDER_TITLE = 'Bot Items Board'
+const HANDLE = /^term_[A-Za-z0-9-]{1,128}$/
+
+export type HandleStore = { get(key: string): Promise<unknown>; set(key: string, value: never): Promise<unknown> }
+
+/** The `--worktree` selector for a workspace id from `orca worktree list` (see pluginWorkspaceId). */
+export function workspaceSelector(workspaceId: string): string {
+  return workspaceId.startsWith('identity:') ? workspaceId : `id:${workspaceId}`
+}
+
+/**
+ * The plugin's own terminal to send from: the saved one while it is still live, else a new one in
+ * the board's folder workspace (`orca terminal create`, without focus), whose handle is saved.
+ */
+export async function senderTerminal(run: OrcaRunner, store: HandleStore, workspaceId: string): Promise<string> {
+  const saved = await store.get(SENDER_KEY).catch(() => undefined)
+  if (typeof saved === 'string' && HANDLE.test(saved)) {
+    try {
+      const shown = (await run(['terminal', 'show', '--terminal', saved, '--json'])) as {
+        terminal?: { orphaned?: boolean; connected?: boolean; writable?: boolean }
+      } | null
+      const terminal = shown?.terminal
+      if (terminal && terminal.orphaned !== true && terminal.connected !== false) {
+        return saved
+      }
+    } catch {
+      // Gone (terminal_handle_stale): make a new one.
+    }
+  }
+  const created = (await run([
+    'terminal',
+    'create',
+    '--worktree',
+    workspaceSelector(workspaceId),
+    '--title',
+    SENDER_TITLE,
+    '--json'
+  ])) as { terminal?: { handle?: string } } | null
+  const handle = created?.terminal?.handle
+  if (typeof handle !== 'string' || !HANDLE.test(handle)) {
+    throw new CliError('orca terminal create gave no terminal handle', 'no_sender_terminal')
+  }
+  await store.set(SENDER_KEY, handle as never)
+  return handle
+}
+
+/** Writes the body to a file of its own under `folder`, sends from `from`, and removes the file
+ *  whatever happens. */
+export async function sendAnswer(run: OrcaRunner, folder: string, item: BoardItem, input: AnswerInput, from: string): Promise<void> {
   const message = answerMessage(item, input)
   mkdirSync(folder, { recursive: true })
   const file = join(folder, `reply-${randomUUID()}.txt`)
   writeFileSync(file, message.body, { encoding: 'utf8', flag: 'wx' })
   try {
-    await run(sendArgs(item, message.subject, file))
+    await run(sendArgs(item, message.subject, file, from))
   } finally {
     rmSync(file, { force: true })
   }

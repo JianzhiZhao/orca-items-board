@@ -10,6 +10,11 @@ test('Japanese only for a ja locale; English otherwise', () => {
   assert.equal(langOf('pt-BR'), 'en')
   assert.equal(langOf(undefined), 'en')
   assert.equal(langOf('jav'), 'en')
+  // Local fork: any Chinese locale gets the Traditional Chinese words.
+  assert.equal(langOf('zh-TW'), 'zh')
+  assert.equal(langOf('zh-Hant-TW'), 'zh')
+  assert.equal(langOf('zh'), 'zh')
+  assert.equal(langOf('zu'), 'en')
 })
 
 test('words and times in both languages', () => {
@@ -23,4 +28,9 @@ test('words and times in both languages', () => {
   assert.equal(relativeTime(en, 0, 4 * 60_000), '4m ago')
   assert.equal(relativeTime(ja, 0, 4 * 60_000), '4 分前')
   assert.equal(relativeTime(en, 0, 3 * 86_400_000), '3d ago')
+  const zh = translator('zh')
+  assert.equal(zh('freePlaceholder'), '新增留言…')
+  assert.equal(zh('sent', { bot: 'alpha' }), '已傳給 alpha，Bot 處理後項目才會更新。')
+  assert.equal(zh('st_done'), '已完成')
+  assert.equal(relativeTime(zh, 0, 4 * 60_000), '4 分鐘前')
 })
