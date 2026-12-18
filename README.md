@@ -1,6 +1,6 @@
 # Bot Items Board
 
-> **本機 fork（0.3.0-local.3）。** 這是社群 plugin `penguinwokrs.items-board` 0.3.0（v0.3.0）
+> **本機 fork（0.3.0-local.4）。** 這是社群 plugin `penguinwokrs.items-board` 0.3.0（v0.3.0）
 > 的本機修改版，只給這台電腦自己用，不要推回原作者的 repo。和原版的差別：
 >
 > - **在浮動視窗直接回覆。** 每個項目的浮動視窗底部都有「新增留言…」輸入框（Enter 或
@@ -12,6 +12,12 @@
 > - **送出後的暫時卡片。** 送出成功後，活動最底下會出現「你（已傳給 <Bot>，等待 Bot 記錄）」卡片
 >   （存在 plugin 自己的 storage），等 Bot 在項目上留下對應的 `You said in Bot Items Board: …` 留言後
 >   自動拿掉。
+> - **反應即時。** 按選項或送出，畫面立刻顯示「正在傳給…」並鎖住按鈕，只有結果要等 worker。
+>   留言框整個看板只建一次：定時重讀資料時只更新有變的部分，打字、游標、焦點和正在開的檔案視窗
+>   都不受影響。看板資料一個輪詢週期只讀一次（狀態列和看板共用），送出時直接用存好的寄件
+>   terminal，不再每次先查一次。
+> - **留言不帶「問題：」。** 只有按選項回答時，訊息才會寫「問題：<那一題>」和「選擇：…」；
+>   從留言框送的文字只有主人的話。
 > - **不會重複送出。** 送出中留言框和按鈕都會鎖住；每次送出帶一個 id，worker 不會把同一個 id 送兩次；
 >   兩分鐘內同一段文字再按送出會被擋下並說明。
 > - **浮動視窗改成 Orca 項目畫面的樣式**：「#編號 標題」、狀態徽章、「項目 N · chat」、負責人／
@@ -29,7 +35,7 @@
 > `.replies/` 暫存檔再用 `--body-file` 傳，送完就刪；所有參數以 argv 陣列直接交給 orca，不經過 shell。
 > Orca 的 `orchestration send` 需要一個寄件的 terminal，plugin 會在自己的看板資料夾 workspace 開一個
 > 標題為「Bot Items Board」的 terminal（不切換、不搶焦點），handle 存在 plugin 自己的 storage，之後
-> 重複使用，只有它不在了才重開。要求的權限和原版相同。
+> 重複使用；只有送出時因為那個 terminal 不在了而被拒，才重開一個並重送一次。要求的權限和原版相同。
 
 
 An [Orca](https://orca.dev) plugin that puts every bot's Items on this computer on one wide board,

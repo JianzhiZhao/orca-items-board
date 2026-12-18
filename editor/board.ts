@@ -130,6 +130,9 @@ const PENDING_KEY = 'pendingReplies'
 /** Raw bytes per upload piece (about 200 KiB of base64). */
 const PIECE = 150 * 1024
 
+/** How long after a send the board reads again. */
+const AFTER_SEND_READ_MS = 20_000
+
 /** The board's reads after a send; set once the live board has started. */
 let refreshSoon: () => void = () => undefined
 
@@ -330,7 +333,18 @@ function startLive(view: BoardView): void {
       (await pollSeconds()) * 1000
     )
   }
-  refreshSoon = () => void refresh(true)
+  // After a send: the bot needs a little while to record the owner's words, and the box already
+  // shows them as sent, so one read a little later, not a read right away while the owner works.
+  let soon: ReturnType<typeof setTimeout> | null = null
+  refreshSoon = () => {
+    if (soon) {
+      clearTimeout(soon)
+    }
+    soon = setTimeout(() => {
+      soon = null
+      void refresh(true)
+    }, AFTER_SEND_READ_MS)
+  }
   orca.plugin.on('board.changed', () => void refresh())
   orca.plugin.on('board.focus', () => void takeFocus('event'))
   document.addEventListener('visibilitychange', () => {

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0-local.4 (local fork)
+
+- Faster: a press or Send shows "Sending to …" and locks at once; only the outcome waits. The comment
+  box is built once per board and a read updates only what changed in it, so typing, the caret,
+  focus and an open file dialog survive a poll.
+- Fewer CLI calls: the status bar's poll and each open board share one board read per poll period
+  (reads used to run back to back); a box's history and a send no longer wait for a read under way;
+  a comment uses the item as the board last read it (a pressed reply still reads the item first);
+  the saved sending terminal is used without `terminal show`, and a new one is made only when a
+  send is refused for it. After a send the board reads again 20 s later, not at once.
+- "+": the file input lives as long as the board, so a pick always lands on the box on screen; the
+  box says how many files are attached, and the worker logs each attachment it receives.
+- A comment from the box no longer carries "問題：" (it used to carry the whole question event);
+  only a pressed reply names its question line.
+
 ## 0.3.0-local.3 (local fork)
 
 - Fix: the live board threw "Cannot access 'refreshSoon' before initialization" on open, because

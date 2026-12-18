@@ -18,7 +18,7 @@ import {
   type RepoRow,
   type Worktree
 } from './board-file'
-import { senderTerminal, sendAnswer } from './answer'
+import { sendAnswer, sendFromOwnTerminal } from './answer'
 import { AttachmentStore } from './attachments'
 import { cliRunner, openWithOs, resolveOrca } from './cli'
 import { botItemUrl } from './links'
@@ -26,8 +26,12 @@ import { langOf, translator, type Lang } from './i18n'
 import { hideIds } from './requests'
 import type { BoardItem, BoardSnapshot, ItemDetail } from './protocol'
 
-/** Board reads within this window share one result. */
-const BOARD_TTL_MS = 5_000
+/** A read that ended less than this long ago answers a board that isn't forcing a read. One read
+ *  takes several seconds of CLI calls, so the status bar's poll and each open board's poll share
+ *  one read per poll period instead of reading back to back. */
+const BOARD_FRESH_MIN_MS = 10_000
+/** How long before the next poll a read still counts as fresh. */
+const BOARD_FRESH_MARGIN_MS = 5_000
 const DETAIL_CACHE_MAX = 50
 const DEFAULT_POLL_SECONDS = 30
 const STATUS_ITEM = 'needs-you'
@@ -87,7 +91,12 @@ function pluginDir(): string | undefined {
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
+  /** The read under way, if any: every caller shares it. */
   let boardRead: { at: number; value: Promise<BoardSnapshot> } | null = null
+  /** The last read that ended, and when: answers right away, without waiting for one under way. */
+  let lastBoard: { at: number; value: BoardSnapshot } | null = null
+  /** The poll period, as the setting said last. */
+  let pollMs = DEFAULT_POLL_SECONDS * 1000
   let lastSignature: string | null = null
   const details = new Map<number, { lastEventId: string | null; value: ItemDetail }>()
   /** What a command asked the board to show (an item's box, or the Needs you column); the board
@@ -133,16 +142,29 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   function board(force = false): Promise<BoardSnapshot> {
     const now = Date.now()
-    if (!force && boardRead && now - boardRead.at < BOARD_TTL_MS) {
+    // A read under way answers everyone, forced or not: never two at once.
+    if (boardRead) {
       return boardRead.value
     }
+    const freshMs = Math.max(BOARD_FRESH_MIN_MS, pollMs - BOARD_FRESH_MARGIN_MS)
+    if (!force && lastBoard && now - lastBoard.at < freshMs) {
+      return Promise.resolve(lastBoard.value)
+    }
     const value = readBoard()
-    boardRead = { at: now, value }
-    value.then(showNeedsYou, () => {
-      if (boardRead?.value === value) {
+    const read = { at: now, value }
+    boardRead = read
+    value.then(
+      (snapshot) => {
+        lastBoard = { at: Date.now(), value: snapshot }
+        showNeedsYou(snapshot)
+      },
+      () => undefined
+    )
+    void value.finally(() => {
+      if (boardRead === read) {
         boardRead = null
       }
-    })
+    }).catch(() => undefined)
     return value
   }
 
@@ -151,8 +173,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       const next = langOf(input.locale)
       if (next !== lang) {
         lang = next
-        if (boardRead) {
-          void boardRead.value.then(showNeedsYou, () => undefined)
+        if (lastBoard) {
+          showNeedsYou(lastBoard.value)
         }
       }
     }
@@ -284,9 +306,10 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // The status bar keeps the worker running: poll so "Needs you n" stays current.
   const poll = async (): Promise<void> => {
-    await board().catch(() => undefined)
     const seconds = await orca.settings.get('pollSeconds').catch(() => undefined)
-    setTimeout(() => void poll(), (typeof seconds === 'number' && seconds >= 10 ? seconds : DEFAULT_POLL_SECONDS) * 1000)
+    pollMs = (typeof seconds === 'number' && seconds >= 10 ? seconds : DEFAULT_POLL_SECONDS) * 1000
+    await board().catch(() => undefined)
+    setTimeout(() => void poll(), pollMs)
   }
   void poll()
 
@@ -337,8 +360,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Local fork: the box's reply goes to the item's bot as a message. The body is written to a file
   // in the board's own folder (removed after) and passed with --body-file.
-  /** One look-up (or create) of the sending terminal at a time, so two sends never open two. */
-  let sender: Promise<string> | null = null
+  /** One send at a time, so two sends never make two sending terminals. */
+  let sendQueue: Promise<unknown> = Promise.resolve()
   /** The board folder, as the setting says now. */
   async function boardFolder(): Promise<string> {
     const configured = await orca.settings.get('boardFolder').catch(() => undefined)
@@ -351,8 +374,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('reply.attach', async (input) => {
     filesFolder = join(await boardFolder(), '.replies', 'files')
     switch (input?.op) {
-      case 'begin':
-        return { id: attachments.begin(input.name, input.size) }
+      case 'begin': {
+        const id = attachments.begin(input.name, input.size)
+        orca.log(`attaching a file (${Number(input.size) || 0} bytes) for a reply: ${id}`)
+        return { id }
+      }
       case 'chunk':
         attachments.chunk(input.id, input.data)
         return { id: input.id }
@@ -390,27 +416,41 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ...(await earlier.value), duplicate: true }
     }
     const value = (async () => {
+      const started = Date.now()
       const run = await runner()
-      // The item as it is now (one item, not the whole board): a question answered meanwhile is refused.
-      const cachedBoard = boardRead ? await boardRead.value.catch(() => null) : null
-      const botNames = new Map((cachedBoard?.bots ?? []).map((bot) => [bot.id, bot.name]))
-      const { item } = await loadItemDetail(run, number, botNames)
-      if ((input.picks?.length ?? 0) > 0 && (item.status !== 'needs_you' || (item.question?.eventId ?? null) !== (input.questionId ?? null))) {
+      // The board's last read, without waiting for one under way.
+      const known = lastBoard?.value ?? null
+      const botNames = new Map((known?.bots ?? []).map((bot) => [bot.id, bot.name]))
+      const picking = (input.picks?.length ?? 0) > 0
+      const row = known?.items.find((entry) => entry.number === number) ?? null
+      // A pressed reply is checked against the item as it is now (a question answered meanwhile is
+      // refused); a comment only needs the item's bot and title, which the board already has.
+      const [item, place] = await Promise.all([
+        picking || !row ? loadItemDetail(run, number, botNames).then((detail) => detail.item) : Promise.resolve(row),
+        boardWorkspace(run)
+      ])
+      if (picking && (item.status !== 'needs_you' || (item.question?.eventId ?? null) !== (input.questionId ?? null))) {
         throw new CliError(t('questionGone', { n: number, status: t(`st_${item.status}` as Parameters<typeof t>[0]) }), 'stale_question')
       }
-      filesFolder = join(await boardFolder(), '.replies', 'files')
+      filesFolder = join(place.folder, '.replies', 'files')
       const files = attachments.files(input.files)
-      // The CLI sends only from a terminal: the plugin's own, in the board's folder workspace.
-      const place = await boardWorkspace(run)
-      sender ??= senderTerminal(run, orca.storage, place.workspaceId).finally(() => {
-        sender = null
-      })
-      const from = await sender
-      const message = await sendAnswer(run, join(place.folder, '.replies'), item, input, from, files)
+      // The CLI sends only from a terminal: the plugin's own, in the board's folder workspace. The
+      // saved one is used as it is; a new one is made only when a send is refused for it.
+      const send = sendQueue.then(() =>
+        sendFromOwnTerminal(
+          run,
+          orca.storage,
+          place.workspaceId,
+          (from) => sendAnswer(run, join(place.folder, '.replies'), item, input, from, files),
+          (line) => orca.log(line)
+        )
+      )
+      sendQueue = send.catch(() => undefined)
+      const message = await send
       for (const id of input.files ?? []) {
         attachments.drop(id)
       }
-      orca.log(`sent a reply on item ${number} to ${item.bot.name}${files.length ? ` with ${files.length} file(s)` : ''}`)
+      orca.log(`sent a reply on item ${number} to ${item.bot.name}${files.length ? ` with ${files.length} file(s)` : ''} in ${Date.now() - started} ms`)
       return { bot: item.bot.name, quote: message.quote }
     })()
     if (requestId) {
@@ -440,7 +480,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       throw new CliError('item.detail takes a positive item number', 'invalid_argument')
     }
     // The board's row says the newest event; an unchanged item answers from cache.
-    const board = boardRead ? await boardRead.value.catch(() => null) : null
+    // The board's last read, without waiting for one under way (that wait held the history back).
+    const board = lastBoard?.value ?? null
     const row = board?.items.find((item) => item.number === number)
     const cached = details.get(number)
     if (cached && row && row.lastEventId === cached.lastEventId) {

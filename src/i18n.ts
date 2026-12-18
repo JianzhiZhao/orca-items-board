@@ -170,6 +170,7 @@ const en = {
   attachTooBig: (v: Vars) => `${v.name} is too big (at most ${v.max} MB per file, ${v.total} MB together).`,
   attachTooMany: (v: Vars) => `At most ${v.n} files.`,
   uploading: 'Attaching files…',
+  attachedN: (v: Vars) => `${v.n} file(s) attached; they go with the next send.`,
   sendingTo: (v: Vars) => `Sending to ${v.bot}…`,
   alreadySent: (v: Vars) => `These words were just sent to ${v.bot}; not sending them again.`,
 } satisfies Record<string, Message>
@@ -310,6 +311,7 @@ const ja: Record<MessageKey, Message> = {
   attachTooBig: (v) => `${v.name} は大きすぎます（1 ファイル ${v.max} MB、合計 ${v.total} MB まで）。`,
   attachTooMany: (v) => `ファイルは ${v.n} 個まで。`,
   uploading: 'ファイルを添付しています…',
+  attachedN: (v) => `${v.n} 個のファイルを添付済み。次の送信で一緒に送ります。`,
   sendingTo: (v) => `${v.bot} に送信中…`,
   alreadySent: (v) => `この文はさっき ${v.bot} に送りました。もう一度は送りません。`,
 }
@@ -449,6 +451,7 @@ const zh: Record<MessageKey, Message> = {
   attachTooBig: (v) => `${v.name} 太大（每個檔案最多 ${v.max} MB，合計最多 ${v.total} MB）。`,
   attachTooMany: (v) => `最多 ${v.n} 個檔案。`,
   uploading: '正在附加檔案…',
+  attachedN: (v) => `已附加 ${v.n} 個檔案，送出時一起傳。`,
   sendingTo: (v) => `正在傳給 ${v.bot}…`,
   alreadySent: (v) => `這段文字剛剛已傳給 ${v.bot}，不會重複送出。`
 }

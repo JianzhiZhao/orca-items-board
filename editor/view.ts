@@ -1541,6 +1541,7 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
         const option = el('button', reply.recommended ? 'opt rec' : 'opt')
         option.type = 'button'
         option.dataset.ordinal = String(ordinal)
+        option.dataset.key = key
         option.title = t('replyWith', { bot: item.bot.name })
         option.setAttribute('aria-pressed', sentKey === key ? 'true' : 'false')
         option.disabled = sending || sentKey !== undefined
@@ -1737,17 +1738,41 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     return timeline
   }
 
+  /** Local fork: the comment box, built once and kept. A fresh read only updates what changed in
+   *  it, so the words being typed, the caret and a file dialog under way are never lost. */
+  type Composer = {
+    item: BoardItem | null
+    wrap: HTMLElement
+    chips: HTMLElement
+    free: HTMLTextAreaElement
+    cbar: HTMLElement
+    send: HTMLButtonElement
+    plus: HTMLButtonElement | null
+    picker: HTMLInputElement | null
+    result: HTMLElement
+    note: HTMLElement
+  }
+  let composer: Composer | null = null
+
   function renderFoot(item: BoardItem): void {
-    foot.replaceChildren()
-    // Prev/next live in the head unless the comment box takes them (as in Orca).
-    controls.prepend(stepper)
     // Local fork: with answering on, every item has the comment box (replies only for Needs you,
     // on the question's card in the activity).
     if (answerInPlace()) {
       foot.hidden = false
-      renderAnswerInPlace(item)
+      const parts = (composer ??= buildComposer())
+      if (!foot.contains(parts.wrap)) {
+        foot.replaceChildren(parts.wrap, parts.result, parts.note)
+      }
+      // Prev/next sit in the comment box (as in Orca).
+      if (stepper.parentElement !== parts.cbar) {
+        parts.cbar.insertBefore(stepper, parts.send)
+      }
+      syncComposer(item)
       return
     }
+    foot.replaceChildren()
+    // Prev/next live in the head unless the comment box takes them.
+    controls.prepend(stepper)
     if (item.status !== 'needs_you') {
       foot.hidden = true
       return
@@ -1839,7 +1864,8 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
   }
 
   /** Local fork: sends the owner's reply (a pressed reply, or the comment box's text and files) to
-   *  the bot. One send at a time: presses, Send and the box wait while one is under way. */
+   *  the bot. One send at a time: presses, Send and the box wait while one is under way. The screen
+   *  changes at once (locked, "Sending to …"); only the outcome waits for the worker. */
   function sendAnswer(item: BoardItem, picks: AnswerInput['picks'], text: string, pickKey: string | null, pickLabel = ''): void {
     if (!deps.answer || sending) {
       return
@@ -1857,15 +1883,9 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     // A retry of the same words keeps the id: if the first try did go out, the worker won't repeat it.
     draft.requestId ??= newId()
     const requestId = draft.requestId
-    const redraw = (): void => {
-      if (current?.number === item.number && !scrim.hidden) {
-        renderFoot(item)
-        main.querySelector('.tl')?.replaceWith(renderTimeline(item))
-      }
-    }
-    redraw()
+    const typing = !!composer && doc.activeElement === composer.free
     const status = (words: string, kind: 'busy' | 'err' | 'ok'): void => {
-      const box = foot.querySelector<HTMLElement>('.result')
+      const box = composer && foot.contains(composer.result) ? composer.result : null
       if (box) {
         box.className = `footnote result ${kind}`
         box.textContent = words
@@ -1876,11 +1896,30 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
         qa.textContent = words
       }
     }
+    // Locked in place, now: no redraw of the history, no wait for the worker.
+    if (current?.number === item.number && !scrim.hidden) {
+      for (const option of Array.from(float.querySelectorAll<HTMLButtonElement>('.qa .opt'))) {
+        option.disabled = true
+        if (pickKey && option.dataset.key === pickKey) {
+          option.setAttribute('aria-pressed', 'true')
+        }
+      }
+      renderFoot(item)
+    }
     status(files.length ? t('uploading') : t('sendingTo', { bot: item.bot.name }), 'busy')
+    const redraw = (): void => {
+      if (current?.number === item.number && !scrim.hidden) {
+        renderFoot(item)
+        main.querySelector('.tl')?.replaceWith(renderTimeline(item))
+      }
+    }
     void (async () => {
       const ids: string[] = []
       for (const file of files) {
         ids.push(await deps.attach!(file))
+      }
+      if (files.length) {
+        status(t('sendingTo', { bot: item.bot.name }), 'busy')
       }
       return deps.answer!(item, {
         number: item.number,
@@ -1900,12 +1939,18 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
         } else {
           draft.text = ''
           draft.files = []
+          if (composer?.item?.number === item.number) {
+            composer.free.value = ''
+          }
           lastSent.set(item.number, { text, at: now() })
         }
         const quote = (result && typeof result.quote === 'string' && result.quote) || [pickLabel, text].filter(Boolean).join('\n') || files.map((file) => file.name).join('、')
         pendingReplies.push({ id: requestId, number: item.number, bot: item.bot.name, quote, at: now() })
         savePending()
         redraw()
+        if (typing && composer && current?.number === item.number) {
+          composer.free.focus()
+        }
         deps.afterSend?.()
       },
       (error: unknown) => {
@@ -1915,34 +1960,46 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
         draft.error = pickKey ? `pick:${words}` : words
         redraw()
         status(words, 'err')
+        if (typing && composer && current?.number === item.number) {
+          composer.free.focus()
+        }
+        // A refusal may mean the item moved on: the board reads it again.
         deps.afterSend?.()
       }
     )
   }
 
+  /** The comment box's item, while the box shows one. */
+  const composerItem = (): BoardItem | null => (composer?.item && current?.number === composer.item.number ? current : (composer?.item ?? null))
+
   /** The comment box, as Orca's: text, "+" (attach files), position, a round Send. Replies to a
-   *  question are buttons on its card in the activity; 1–9 press them, Enter or ⌘/Ctrl+Enter sends. */
-  function renderAnswerInPlace(item: BoardItem): void {
-    const draft = draftOf(item)
-    const composer = el('div', 'composer')
+   *  question are buttons on its card in the activity; 1–9 press them, Enter or ⌘/Ctrl+Enter sends.
+   *  Built once per board; typing touches nothing but the draft. */
+  function buildComposer(): Composer {
+    const wrap = el('div', 'composer')
     const chips = el('div', 'chips')
     const free = el('textarea', 'free')
     free.rows = 1
     free.setAttribute('aria-label', t('freeLabel'))
     free.placeholder = t('freePlaceholder')
-    free.value = draft.text
-    free.disabled = sending
     const cbar = el('div', 'cbar')
-    const send = svgButton('send round', ICON.up, t('sendTo', { bot: item.bot.name }))
-    const ready = (): boolean => !sending && (draft.text.trim() !== '' || draft.files.length > 0)
-    send.disabled = !ready()
+    const send = svgButton('send round', ICON.up, t('sendTo', { bot: '' }))
+    const result = el('div', 'footnote result')
+    result.setAttribute('role', 'status')
+    const note = el('div', 'footnote')
+    const parts: Composer = { item: null, wrap, chips, free, cbar, send, plus: null, picker: null, result, note }
     free.addEventListener('input', () => {
+      const item = composerItem()
+      if (!item) {
+        return
+      }
+      const draft = draftOf(item)
       if (draft.text !== free.value) {
         // Different words: a new send, with a new id.
         draft.requestId = null
       }
       draft.text = free.value
-      send.disabled = !ready()
+      send.disabled = !ready(item)
     })
     free.addEventListener('keydown', (event) => {
       // Enter sends, Shift+Enter is a new line; never mid-conversion (IME).
@@ -1954,34 +2011,14 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     })
     send.addEventListener('click', (event) => {
       event.stopPropagation()
-      if (ready()) {
-        sendAnswer(item, [], draft.text.trim(), null)
+      const item = composerItem()
+      if (item && ready(item)) {
+        sendAnswer(item, [], draftOf(item).text.trim(), null)
       }
     })
-    const drawChips = (): void => {
-      chips.replaceChildren(
-        ...draft.files.map((file, index) => {
-          const chip = el('span', 'chip-file', `${file.name} · ${Math.max(1, Math.round(file.size / 1024))} KB`)
-          const remove = el('button', 'chip-x', '×')
-          remove.type = 'button'
-          remove.setAttribute('aria-label', t('removeFile', { name: file.name }))
-          remove.disabled = sending
-          remove.addEventListener('click', (event) => {
-            event.stopPropagation()
-            draft.files.splice(index, 1)
-            draft.requestId = null
-            drawChips()
-            send.disabled = !ready()
-          })
-          chip.append(remove)
-          return chip
-        })
-      )
-      chips.hidden = draft.files.length === 0
-    }
-    drawChips()
     if (deps.attach) {
       // "+" attaches files, as in Orca: the frame reads them; the worker sends them with --file.
+      // One input for the board's life, so its change event always lands on the box on screen.
       const picker = el('input', 'picker')
       picker.type = 'file'
       picker.multiple = true
@@ -1990,48 +2027,107 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
       picker.addEventListener('change', () => {
         const picked = Array.from(picker.files ?? [])
         picker.value = ''
-        const result = foot.querySelector<HTMLElement>('.result')
+        const item = composerItem()
+        if (!item || picked.length === 0) {
+          return
+        }
+        const draft = draftOf(item)
+        let refused: string | null = null
         for (const file of picked) {
           const total = draft.files.reduce((sum, entry) => sum + entry.size, 0) + file.size
           if (draft.files.length >= ATTACH_COUNT) {
-            if (result) result.textContent = t('attachTooMany', { n: ATTACH_COUNT })
+            refused = t('attachTooMany', { n: ATTACH_COUNT })
             break
           }
           if (file.size > ATTACH_FILE_MB * 1024 * 1024 || total > ATTACH_TOTAL_MB * 1024 * 1024) {
-            if (result) result.textContent = t('attachTooBig', { name: file.name, max: ATTACH_FILE_MB, total: ATTACH_TOTAL_MB })
+            refused = t('attachTooBig', { name: file.name, max: ATTACH_FILE_MB, total: ATTACH_TOTAL_MB })
             continue
           }
           draft.files.push(file)
           draft.requestId = null
+          draft.sent = false
         }
-        drawChips()
-        send.disabled = !ready()
+        syncComposer(item)
+        if (refused) {
+          result.className = 'footnote result err'
+          result.textContent = refused
+        }
       })
       const plus = el('button', 'send plus', '+')
       plus.type = 'button'
       plus.setAttribute('aria-label', t('attach'))
       plus.title = t('attach')
-      plus.disabled = sending
       plus.addEventListener('click', (event) => {
         event.stopPropagation()
         picker.click()
       })
       cbar.append(plus, picker)
+      parts.plus = plus
+      parts.picker = picker
     }
-    cbar.append(stepper, send)
-    composer.append(chips, free, cbar)
-    const result = el('div', 'footnote result')
-    result.setAttribute('role', 'status')
+    cbar.append(send)
+    wrap.append(chips, free, cbar)
+    return parts
+  }
+
+  function ready(item: BoardItem): boolean {
+    const draft = draftOf(item)
+    return !sending && (draft.text.trim() !== '' || draft.files.length > 0)
+  }
+
+  /** Brings the kept comment box up to date for `item`: its words only when the item changed. */
+  function syncComposer(item: BoardItem): void {
+    const c = composer!
+    const draft = draftOf(item)
+    if (c.item?.number !== item.number) {
+      c.free.value = draft.text
+    }
+    c.item = item
+    c.free.disabled = sending
+    c.send.disabled = !ready(item)
+    const sendWords = t('sendTo', { bot: item.bot.name })
+    if (c.send.title !== sendWords) {
+      c.send.title = sendWords
+      c.send.setAttribute('aria-label', sendWords)
+    }
+    if (c.plus) {
+      c.plus.disabled = sending
+    }
+    c.chips.replaceChildren(
+      ...draft.files.map((file, index) => {
+        const chip = el('span', 'chip-file', `${file.name} · ${Math.max(1, Math.round(file.size / 1024))} KB`)
+        const remove = el('button', 'chip-x', '×')
+        remove.type = 'button'
+        remove.setAttribute('aria-label', t('removeFile', { name: file.name }))
+        remove.disabled = sending
+        remove.addEventListener('click', (event) => {
+          event.stopPropagation()
+          draft.files.splice(index, 1)
+          draft.requestId = null
+          syncComposer(item)
+        })
+        chip.append(remove)
+        return chip
+      })
+    )
+    c.chips.hidden = draft.files.length === 0
     if (sending) {
-      result.className = 'footnote result busy'
-      result.textContent = t('sendingTo', { bot: item.bot.name })
+      c.result.className = 'footnote result busy'
+      c.result.textContent = t('sendingTo', { bot: item.bot.name })
     } else if (draft.error && !draft.error.startsWith('pick:')) {
-      result.className = 'footnote result err'
-      result.textContent = draft.error
+      c.result.className = 'footnote result err'
+      c.result.textContent = draft.error
+    } else if (draft.files.length > 0) {
+      c.result.className = 'footnote result'
+      c.result.textContent = t('attachedN', { n: draft.files.length })
     } else if (draft.sent) {
-      result.append(el('span', 'sent', t('sent', { bot: item.bot.name })))
+      c.result.className = 'footnote result'
+      c.result.replaceChildren(el('span', 'sent', t('sent', { bot: item.bot.name })))
+    } else {
+      c.result.className = 'footnote result'
+      c.result.textContent = ''
     }
-    foot.append(composer, result, el('div', 'footnote', t('botMessageNote', { bot: item.bot.name })))
+    c.note.textContent = t('botMessageNote', { bot: item.bot.name })
   }
 
   function renderBox(item: BoardItem, resetScroll: boolean): void {

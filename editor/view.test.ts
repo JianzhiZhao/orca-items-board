@@ -356,6 +356,71 @@ test('"+" attaches files (chips, removable) without closing the box; they go wit
   assert.match(foot.textContent ?? '', /Opened #5 \(alpha\) in Orca on the right/)
 })
 
+test('a changed poll while typing keeps the comment box itself: same text box, words, caret, focus and file input', async () => {
+  window = new Window()
+  const doc = window.document as unknown as Document
+  const board = await loadBoard(fixtureRunner(), () => 10_000)
+  view = mountBoardView(doc, {
+    now: () => 10_000,
+    detail: () => new Promise(() => undefined),
+    answerPreview: true,
+    attach: async (file) => `id-${file.name}`,
+    answer: async () => undefined
+  })
+  view.update(board)
+  card(doc, 5).click()
+  const foot = doc.querySelector<HTMLElement>('.f-foot')!
+  const free = foot.querySelector<HTMLTextAreaElement>('.free')!
+  const picker = foot.querySelector<HTMLInputElement>('input[type="file"]')!
+  free.focus()
+  free.value = 'half a sent'
+  free.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('input'))
+  free.setSelectionRange(4, 4)
+  // A read with item 5 changed (new activity): the box redraws the item, not the comment box.
+  view.update({ ...board, items: board.items.map((item) => (item.number === 5 ? { ...item, title: 'Ship the fix (v2)', lastActivityAt: 9_999 } : item)) })
+  assert.equal(foot.querySelector('.free'), free)
+  assert.equal(foot.querySelector('input[type="file"]'), picker)
+  assert.equal(free.value, 'half a sent')
+  assert.equal(free.selectionStart, 4)
+  assert.equal(doc.activeElement, free)
+  // A file picked after that read lands on the box on screen, and says so.
+  const W = doc.defaultView as unknown as typeof globalThis
+  Object.defineProperty(picker, 'files', { value: [new W.File(['a'], 'a.png')], configurable: true })
+  picker.dispatchEvent(new W.Event('change'))
+  assert.equal(foot.querySelectorAll('.chip-file').length, 1)
+  assert.match(foot.querySelector('.result')?.textContent ?? '', /1 file\(s\) attached/)
+})
+
+test('Send shows "Sending to …" and locks at once, before the worker answers', async () => {
+  window = new Window()
+  const doc = window.document as unknown as Document
+  const board = await loadBoard(fixtureRunner(), () => 10_000)
+  let answer: (() => void) | null = null
+  view = mountBoardView(doc, {
+    now: () => 10_000,
+    detail: () => new Promise(() => undefined),
+    answerPreview: true,
+    answer: () => new Promise<undefined>((resolve) => (answer = () => resolve(undefined)))
+  })
+  view.update(board)
+  card(doc, 5).click()
+  const foot = doc.querySelector<HTMLElement>('.f-foot')!
+  const free = foot.querySelector<HTMLTextAreaElement>('.free')!
+  free.value = 'go ahead'
+  free.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('input'))
+  foot.querySelector<HTMLButtonElement>('.send.round')!.click()
+  // Synchronously, with nothing awaited.
+  assert.match(foot.querySelector('.result')?.textContent ?? '', /Sending to alpha/)
+  assert.equal(foot.querySelector<HTMLButtonElement>('.send.round')!.disabled, true)
+  assert.equal(free.disabled, true)
+  await settle()
+  answer!()
+  await settle()
+  await settle()
+  assert.equal(free.disabled, false)
+  assert.equal(free.value, '')
+})
+
 test('a sent reply shows as a waiting card until the bot records it on the item', async () => {
   window = new Window()
   const doc = window.document as unknown as Document

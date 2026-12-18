@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
-import { answerMessage, SENDER_KEY, senderTerminal, sendAnswer, sendArgs } from './answer'
+import { answerMessage, isSenderProblem, SENDER_KEY, senderTerminal, sendAnswer, sendArgs, sendFromOwnTerminal } from './answer'
 import { loadBoard } from './board'
 import { fixtureRunner } from './fixtures/cli'
 import type { BoardItem } from './protocol'
@@ -35,13 +35,19 @@ test('picked replies are sent with the questions they answer', async () => {
   assert.match(message.body, /不是項目上的正式留言/)
 })
 
-test('free text alone on a Needs you item names the question; on other items it is just the words', async () => {
+test('a comment carries only the owner\'s words: no "問題：", even while a question waits', async () => {
   const { needs, waiting } = await items()
   const asked = answerMessage(needs, { number: 7, questionId: 'e72', picks: [], text: 'not yet' })
-  assert.ok(asked.body.includes(`問題：${needs.question!.text}`))
+  assert.ok(!asked.body.includes('問題：'))
+  assert.ok(!asked.body.includes(needs.question!.text))
+  assert.ok(asked.body.includes('主人的話：\nnot yet\n'))
   const plain = answerMessage(waiting, { number: 5, questionId: null, picks: [], text: 'bump the version too' })
   assert.ok(!plain.body.includes('問題：'))
   assert.ok(plain.body.includes('主人的話：\nbump the version too\n'))
+  // A pressed reply names its question line (the decision's question, not the whole event).
+  const pressed = answerMessage(needs, { number: 7, questionId: 'e72', picks: [{ decision: 0, replies: [0] }], text: '' })
+  assert.ok(pressed.body.includes(`問題：${needs.question!.decisions[0]!.question}\n選擇：`))
+  assert.ok(!pressed.body.includes('主人的話：\n'))
 })
 
 test('refuses empty, stale, unknown or unsafe answers', async () => {
@@ -111,17 +117,10 @@ function memoryStore(initial: Record<string, unknown> = {}) {
   }
 }
 
-test('the sending terminal is reused while live, and made again (unfocused, titled) only when gone', async () => {
+test('the sending terminal is the saved one, no look first; made (unfocused, titled) when none or when fresh', async () => {
   const calls: string[][] = []
-  let live = true
   const run = async (args: readonly string[]) => {
     calls.push([...args])
-    if (args[1] === 'show') {
-      if (!live) {
-        throw Object.assign(new Error('terminal_handle_stale'), { code: 'terminal_handle_stale' })
-      }
-      return { terminal: { handle: args[3], orphaned: false, connected: true } }
-    }
     return { terminal: { handle: 'term_new-1' } }
   }
   // Nothing saved: one is made in the board's workspace and saved.
@@ -131,21 +130,52 @@ test('the sending terminal is reused while live, and made again (unfocused, titl
     ['terminal', 'create', '--worktree', 'id:repo-1::C:\\data\\orca-items-board', '--title', 'Bot Items Board', '--json']
   ])
   assert.equal(store.values[SENDER_KEY], 'term_new-1')
-  // Saved and live: reused, nothing made.
+  // Saved: used as it is, without a CLI call.
   assert.equal(await senderTerminal(run, store, 'identity:abc'), 'term_new-1')
-  assert.deepEqual(calls.splice(0), [['terminal', 'show', '--terminal', 'term_new-1', '--json']])
-  // Saved but gone: a new one, in an identity workspace as given.
-  live = false
+  assert.deepEqual(calls.splice(0), [])
+  // Asked for a fresh one: made, in an identity workspace as given.
   store.values[SENDER_KEY] = 'term_old'
-  assert.equal(await senderTerminal(run, store, 'identity:abc'), 'term_new-1')
-  assert.deepEqual(calls.splice(0).map((call) => call.slice(0, 4)), [
-    ['terminal', 'show', '--terminal', 'term_old'],
-    ['terminal', 'create', '--worktree', 'identity:abc']
-  ])
+  assert.equal(await senderTerminal(run, store, 'identity:abc', true), 'term_new-1')
+  assert.deepEqual(calls.splice(0).map((call) => call.slice(0, 4)), [['terminal', 'create', '--worktree', 'identity:abc']])
   // A saved value that isn't a handle is never passed to the CLI.
   store.values[SENDER_KEY] = '--focus'
   await senderTerminal(run, store, 'identity:abc')
   assert.equal(calls.splice(0)[0]![1], 'create')
+})
+
+test('a send refused for its terminal is tried once more from a new terminal; other failures are not', async () => {
+  const calls: string[][] = []
+  const run = async (args: readonly string[]) => {
+    calls.push([...args])
+    return { terminal: { handle: 'term_new-2' } }
+  }
+  const store = memoryStore({ [SENDER_KEY]: 'term_old' })
+  const froms: string[] = []
+  const sent = await sendFromOwnTerminal(run, store, 'identity:abc', async (from) => {
+    froms.push(from)
+    if (from === 'term_old') {
+      throw Object.assign(new Error('terminal handle is stale'), { code: 'terminal_handle_stale' })
+    }
+    return 'ok'
+  })
+  assert.equal(sent, 'ok')
+  assert.deepEqual(froms, ['term_old', 'term_new-2'])
+  assert.equal(calls.length, 1)
+  assert.equal(store.values[SENDER_KEY], 'term_new-2')
+  // Any other refusal: no new terminal, no second send.
+  froms.length = 0
+  calls.length = 0
+  await assert.rejects(
+    sendFromOwnTerminal(run, store, 'identity:abc', async (from) => {
+      froms.push(from)
+      throw Object.assign(new Error('bot is busy'), { code: 'bot_unavailable' })
+    }),
+    /busy/
+  )
+  assert.deepEqual(froms, ['term_new-2'])
+  assert.equal(calls.length, 0)
+  assert.equal(isSenderProblem(Object.assign(new Error('x'), { code: 'no_active_sender_terminal' })), true)
+  assert.equal(isSenderProblem(new Error('item not found')), false)
 })
 
 test('the bot is asked to record the owner\'s words on the item, and files go with --file', async () => {

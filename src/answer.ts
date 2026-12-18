@@ -69,10 +69,7 @@ export function answerMessage(item: BoardItem, input: AnswerInput, fileNames: re
     throw new CliError('nothing to send', 'invalid_argument')
   }
   if (text !== '') {
-    if (lines.length === 0 && question) {
-      // Free text alone, while a question waits: say which question it answers.
-      lines.push(`問題：${question.text || question.decisions.map((decision) => decision.question).join(' / ')}`, '')
-    }
+    // A comment is the owner's words only: "問題：" goes with a pressed reply, never with a comment.
     lines.push('主人的話：', text, '')
   }
   if (fileNames.length > 0) {
@@ -132,22 +129,15 @@ export function workspaceSelector(workspaceId: string): string {
 }
 
 /**
- * The plugin's own terminal to send from: the saved one while it is still live, else a new one in
- * the board's folder workspace (`orca terminal create`, without focus), whose handle is saved.
+ * The plugin's own terminal to send from: the saved one (no check: a look costs a CLI call per
+ * send), else, or when `fresh`, a new one in the board's folder workspace (`orca terminal create`,
+ * without focus), whose handle is saved.
  */
-export async function senderTerminal(run: OrcaRunner, store: HandleStore, workspaceId: string): Promise<string> {
-  const saved = await store.get(SENDER_KEY).catch(() => undefined)
-  if (typeof saved === 'string' && HANDLE.test(saved)) {
-    try {
-      const shown = (await run(['terminal', 'show', '--terminal', saved, '--json'])) as {
-        terminal?: { orphaned?: boolean; connected?: boolean; writable?: boolean }
-      } | null
-      const terminal = shown?.terminal
-      if (terminal && terminal.orphaned !== true && terminal.connected !== false) {
-        return saved
-      }
-    } catch {
-      // Gone (terminal_handle_stale): make a new one.
+export async function senderTerminal(run: OrcaRunner, store: HandleStore, workspaceId: string, fresh = false): Promise<string> {
+  if (!fresh) {
+    const saved = await store.get(SENDER_KEY).catch(() => undefined)
+    if (typeof saved === 'string' && HANDLE.test(saved)) {
+      return saved
     }
   }
   const created = (await run([
@@ -165,6 +155,39 @@ export async function senderTerminal(run: OrcaRunner, store: HandleStore, worksp
   }
   await store.set(SENDER_KEY, handle as never)
   return handle
+}
+
+/** A send refused for its sending terminal (closed, stale, not a terminal any more): nothing went
+ *  out, so it can be tried once more from a new terminal. */
+export function isSenderProblem(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false
+  }
+  const code = String((error as { code?: unknown }).code ?? '')
+  return /terminal|sender/i.test(code) || /\b(terminal|sender)\b.*\b(stale|not found|unknown|closed|gone|orphan)/i.test(error.message)
+}
+
+/**
+ * Sends from the saved terminal straight away; only when the send is refused for that terminal is
+ * a new one made, and the send tried once more from it.
+ */
+export async function sendFromOwnTerminal<T>(
+  run: OrcaRunner,
+  store: HandleStore,
+  workspaceId: string,
+  send: (from: string) => Promise<T>,
+  log: (line: string) => void = () => undefined
+): Promise<T> {
+  const from = await senderTerminal(run, store, workspaceId)
+  try {
+    return await send(from)
+  } catch (error) {
+    if (!isSenderProblem(error)) {
+      throw error
+    }
+    log(`the sending terminal ${from} is gone (${error instanceof Error ? error.message : String(error)}); making a new one`)
+    return send(await senderTerminal(run, store, workspaceId, true))
+  }
 }
 
 /** Writes the body to a file of its own under `folder`, sends from `from`, and removes the file
