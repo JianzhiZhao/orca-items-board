@@ -208,6 +208,31 @@ export function openCommand(url: string, platform: Platform = process.platform):
   }
 }
 
+/** How the OS shows a file in its folder (selected), without opening it. */
+export function revealCommand(file: string, platform: Platform = process.platform): [string, string[]] {
+  switch (platform) {
+    case 'darwin':
+      return ['open', ['-R', file]]
+    case 'win32':
+      return ['explorer.exe', [`/select,${file}`]]
+    default:
+      return ['xdg-open', [file.replace(/[\\/][^\\/]*$/, '') || '/']]
+  }
+}
+
+/** Shows a file in its folder (Explorer, Finder, the file manager). */
+export function revealWithOs(file: string): Promise<void> {
+  const [command, args] = revealCommand(file)
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true, env: cliEnv() as NodeJS.ProcessEnv })
+    child.once('error', (error) => reject(new CliError(`${command}: ${error.message}`, 'open_failed')))
+    child.once('spawn', () => {
+      child.unref()
+      resolve()
+    })
+  })
+}
+
 /** Hands a URL to the OS, which passes `orca://` back to Orca. */
 export function openWithOs(url: string): Promise<void> {
   const [command, args] = openCommand(url)

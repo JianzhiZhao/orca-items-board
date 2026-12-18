@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "items-board",
   "name": "Bot Items Board",
-  "version": "0.3.0-local.6",
+  "version": "0.3.0-local.7",
   "description": "A wide board of every Orca bot's Items by status, narrowed by request (chat), with each Needs you question, its history and the bot's suggested replies one click away. English and Japanese.",
   "author": {
     "name": "penguinwokrs",

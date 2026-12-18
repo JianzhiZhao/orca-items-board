@@ -1,7 +1,8 @@
 // The wide board and its floating box, drawn into any Document: Orca's editor frame at run time,
 // happy-dom in tests. It knows nothing of Orca; editor/board.ts feeds it snapshots and details.
 import { htmlLang, langOf, relativeTime as relative, translator, type MessageKey, type Translate } from '../src/i18n'
-import { RECORD_PREFIX, type AnswerInput, type BoardItem, type BoardSnapshot, type Decision, type ItemDetail, type ItemEvent, type ItemLink, type ItemStatus, type OutboxEntry } from '../src/protocol'
+import { RECORD_PREFIX, type AnswerInput, type BoardItem, type BoardSnapshot, type Decision, type ItemDetail, type ItemEvent, type ItemAttachment, type ItemLink, type ItemStatus, type OutboxEntry } from '../src/protocol'
+import { IMAGE_MAX_BYTES, imageType } from '../src/file-kinds'
 import {
   ALL,
   buildRequests,
@@ -34,6 +35,10 @@ export type BoardViewDeps = {
   /** Sends the owner's answer from the box. Only used while the answer-in-place UI is on. Local
    *  fork: answers what the bot is asked to record (`quote`). */
   answer?: (item: BoardItem, input: AnswerInput & { bot?: string; quote?: string; fileNames?: string[] }) => Promise<OutboxEntry | { quote?: string } | void>
+  /** Local fork: an image attached to an item's comment, as a `data:` URI (the worker reads it). */
+  readAttachment?: (path: string) => Promise<string>
+  /** Local fork: opens an attached file with the system (or shows it in its folder). */
+  openAttachment?: (path: string) => Promise<unknown>
   /** Local fork: sends a reply that wasn't sent again, through the worker's outbox (same id). */
   retry?: (id: string) => Promise<OutboxEntry | void>
   /** Local fork: uploads a file picked with the comment box's "+"; answers its id for `files`. */
@@ -62,6 +67,10 @@ export type BoardViewDeps = {
   onSelectRequest?: (id: string) => void
   /** Days after its last item closes that a request moves under Archived; 0 never archives. */
   archiveAfterDays?: number
+  /** Local fork: the status columns shown (all when not given). */
+  shownStatuses?: readonly ItemStatus[]
+  /** Local fork: called with the shown columns after the owner changes them, to save them. */
+  onShownStatusesChange?: (statuses: ItemStatus[]) => void | Promise<unknown>
   /** Archived requests shown at start (demo shots). */
   showArchived?: boolean
   /** Size limits for saved edits, in bytes (tests use small ones). */
@@ -114,6 +123,14 @@ button { font: inherit; color: inherit; }
 .toolbar .needs { color: var(--st-needs); font-weight: 600; }
 .toolbar .sp { margin-left: auto; display: flex; gap: 8px; align-items: center; }
 .toolbar .err { color: var(--orca-destructive); }
+.cols-pick { position: relative; }
+.cols-pick summary { cursor: pointer; list-style: none; border: 1px solid var(--orca-border); border-radius: 6px; padding: 2px 8px; color: var(--orca-foreground); }
+.cols-pick summary::-webkit-details-marker { display: none; }
+.cols-pick summary::after { content: ' ▾'; color: var(--orca-muted-foreground); }
+.cols-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 150px; padding: 6px; display: grid; gap: 2px; background: var(--orca-popover); color: var(--orca-popover-foreground); border: 1px solid var(--orca-border); border-radius: 8px; box-shadow: 0 6px 20px rgb(0 0 0 / .25); }
+.cols-row { display: flex; align-items: center; gap: 7px; padding: 4px 6px; border-radius: 5px; font-size: 12px; cursor: pointer; }
+.cols-row:hover { background: var(--orca-accent); }
+.cols-row .sw { width: 8px; height: 8px; border-radius: 50%; }
 .tbtn { cursor: pointer; background: none; border: 1px solid var(--orca-border); border-radius: 5px; padding: 1px 8px; color: var(--orca-muted-foreground); }
 .board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(155px, 1fr); gap: 8px; padding: 10px 14px 14px; min-height: 0; overflow-x: auto; }
 .col { background: var(--orca-card); border: 1px solid var(--orca-border); border-radius: 7px; padding: 7px; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 7px; min-width: 0; min-height: 0; }
@@ -254,6 +271,17 @@ button { font: inherit; color: inherit; }
 .qa-status.busy, .footnote.result.busy { color: var(--orca-foreground); }
 .qa.answered .tag.done { font-size: 10px; color: var(--st-done); border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; font-weight: 600; }
 .ev.outbox.queued, .ev.outbox.sending { border-style: dashed; opacity: .85; }
+.files { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 6px; }
+.thumb { all: unset; box-sizing: border-box; cursor: zoom-in; border: 1px solid var(--orca-border); border-radius: 8px; overflow: hidden; background: var(--orca-background); max-width: min(100%, 360px); display: inline-flex; }
+.thumb img { display: block; max-width: 100%; max-height: 240px; object-fit: contain; }
+.thumb-note { padding: 8px 10px; font-size: 11.5px; color: var(--orca-muted-foreground); }
+.thumb:focus-visible, .file-chip:focus-visible { outline: 2px solid var(--orca-ring); outline-offset: 1px; }
+.file-chip { all: unset; box-sizing: border-box; cursor: pointer; font-size: 11.5px; border: 1px solid var(--orca-border); border-radius: 6px; padding: 3px 8px; background: var(--orca-background); }
+.file-chip:hover:not(:disabled) { border-color: color-mix(in srgb, var(--orca-foreground) 35%, var(--orca-border)); }
+.lightbox { position: fixed; inset: 0; z-index: 50; background: rgb(0 0 0 / .78); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; cursor: zoom-out; padding: 24px; }
+.lightbox[hidden] { display: none; }
+.lightbox img { max-width: 100%; max-height: calc(100% - 40px); object-fit: contain; border-radius: 6px; }
+.lb-name { color: #fff; font-size: 12px; }
 .ev.outbox.failed { border-color: var(--orca-destructive); }
 .ob-status { margin-top: 4px; font-size: 11px; color: var(--orca-muted-foreground); }
 .ob-status.ok { color: var(--st-done); }
@@ -636,7 +664,63 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     return new Set(requests.filter((request) => request.archived).map((request) => request.id))
   }
 
+  /** Local fork: the status columns the owner chose to show; at least one stays. */
+  const COLUMN_STATUSES: readonly ItemStatus[] = ['planned', 'needs_you', 'in_progress', 'waiting', 'done', 'canceled']
+  const shown = new Set<ItemStatus>(
+    deps.shownStatuses && deps.shownStatuses.some((status) => COLUMN_STATUSES.includes(status))
+      ? deps.shownStatuses.filter((status) => COLUMN_STATUSES.includes(status))
+      : COLUMN_STATUSES
+  )
+  const columnsPick = el('details', 'cols-pick')
+  const columnsSummary = el('summary', undefined, t('shownColumns'))
+  const columnsMenu = el('div', 'cols-menu')
+  columnsPick.append(columnsSummary, columnsMenu)
+  toolbarRight.prepend(columnsPick)
+  /** The checkboxes, as `shown` says; the last one checked can't be unchecked. */
+  function renderColumnsPick(): void {
+    columnsMenu.replaceChildren(
+      ...COLUMN_STATUSES.map((status) => {
+        const row = el('label', 'cols-row')
+        const box = el('input')
+        box.type = 'checkbox'
+        box.value = status
+        box.checked = shown.has(status)
+        box.disabled = box.checked && shown.size === 1
+        if (box.disabled) {
+          row.title = t('keepOneColumn')
+        }
+        box.addEventListener('change', () => {
+          if (box.checked) {
+            shown.add(status)
+          } else if (shown.size > 1) {
+            shown.delete(status)
+          } else {
+            box.checked = true
+            return
+          }
+          saveShown()
+          renderColumnsPick()
+          renderBoard()
+        })
+        const swatch = el('span', 'sw')
+        swatch.style.background = STATUS_COLOR[status]
+        row.append(box, swatch, el('span', undefined, statusLabel(status)))
+        return row
+      })
+    )
+    const hiddenCount = COLUMN_STATUSES.length - shown.size
+    columnsSummary.textContent = hiddenCount > 0 ? t('shownColumnsSome', { n: shown.size, total: COLUMN_STATUSES.length }) : t('shownColumns')
+  }
+  function saveShown(): void {
+    void Promise.resolve(deps.onShownStatusesChange?.(COLUMN_STATUSES.filter((status) => shown.has(status)))).catch(() => undefined)
+  }
+  renderColumnsPick()
+
   function columns(): Column[] {
+    return allColumns().filter((column) => shown.has(column.status))
+  }
+
+  function allColumns(): Column[] {
     // Not started first, closed last. Planned is left out while no bot has a planned Item.
     const cols: Column[] = []
     if (snapshot && snapshot.counts.planned > 0) {
@@ -1605,6 +1689,99 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     return wrap
   }
 
+  /** Local fork: attached images as thumbnails (press: full size), other files as name tags (press:
+   *  open with the system). Images are read by the worker; big ones show by name only. */
+  const imageCache = new Map<string, Promise<string>>()
+  function attachmentList(files: readonly ItemAttachment[]): HTMLElement {
+    const wrap = el('div', 'files')
+    for (const file of files) {
+      const big = file.bytes !== null && file.bytes > IMAGE_MAX_BYTES
+      if (imageType(file.name) && !big && deps.readAttachment) {
+        const thumb = el('button', 'thumb')
+        thumb.type = 'button'
+        thumb.title = file.name
+        thumb.setAttribute('aria-label', t('viewImage', { name: file.name }))
+        const img = el('img')
+        img.alt = file.name
+        const label = el('span', 'thumb-note', t('imageLoading'))
+        thumb.append(label)
+        let source = imageCache.get(file.path)
+        if (!source) {
+          source = deps.readAttachment(file.path)
+          imageCache.set(file.path, source)
+          // A failed read is tried again the next time the card is drawn.
+          source.catch(() => imageCache.delete(file.path))
+        }
+        source.then(
+          (uri) => {
+            // The picture grows the card once decoded: a box read at the end stays at the end.
+            const stick = !scrim.hidden && atBottom()
+            img.addEventListener(
+              'load',
+              () => {
+                if (stick && thumb.isConnected) {
+                  toBottom()
+                }
+              },
+              { once: true }
+            )
+            img.src = uri
+            label.replaceWith(img)
+          },
+          (error: unknown) => {
+            label.textContent = `${file.name} · ${t('imageFailed', { error: error instanceof Error ? error.message : String(error) })}`
+          }
+        )
+        thumb.addEventListener('click', (event) => {
+          event.stopPropagation()
+          if (img.src) {
+            showLightbox(img.src, file.name)
+          }
+        })
+        wrap.append(thumb)
+      } else {
+        const chip = el('button', 'file-chip', `📄 ${file.name}${file.bytes !== null ? ` · ${sizeWords(file.bytes)}` : ''}`)
+        chip.type = 'button'
+        chip.title = t('openFile', { name: file.name })
+        chip.disabled = !deps.openAttachment
+        chip.addEventListener('click', (event) => {
+          event.stopPropagation()
+          void deps.openAttachment?.(file.path)?.catch((error: unknown) => showProblem('err', t('openFailed', { error: error instanceof Error ? error.message : String(error) })))
+        })
+        wrap.append(chip)
+      }
+    }
+    return wrap
+  }
+
+  function sizeWords(bytes: number): string {
+    return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`
+  }
+
+  /** An image at full size over the board; a press anywhere or Esc closes it. */
+  const lightbox = el('div', 'lightbox')
+  lightbox.hidden = true
+  lightbox.setAttribute('role', 'dialog')
+  const lightboxImg = el('img')
+  const lightboxName = el('div', 'lb-name')
+  lightbox.append(lightboxImg, lightboxName)
+  lightbox.addEventListener('click', () => closeLightbox())
+  stage.append(lightbox)
+  function showLightbox(src: string, name: string): void {
+    lightboxImg.src = src
+    lightboxImg.alt = name
+    lightboxName.textContent = name
+    lightbox.hidden = false
+  }
+  function closeLightbox(): boolean {
+    if (lightbox.hidden) {
+      return false
+    }
+    lightbox.hidden = true
+    lightboxImg.removeAttribute('src')
+    return true
+  }
+
   /** The one event card: avatar, name, what happened, time; comments' text as Markdown. */
   function eventRow(event: ItemEvent, item: BoardItem, liveAsk: string | null): HTMLElement {
     const owner = event.actor.kind === 'owner'
@@ -1671,7 +1848,9 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
         )
       }
     }
-    if (event.images) {
+    if (event.attachments?.length) {
+      evBody.append(attachmentList(event.attachments))
+    } else if (event.images) {
       evBody.append(el('div', 'note', t('images', { n: event.images })))
     }
     row.append(avatar(name, owner), evBody)
@@ -2454,7 +2633,10 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     const typing = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
     if (event.key === 'Escape') {
       event.preventDefault()
-      close()
+      // An image shown full size closes first; the box stays.
+      if (!closeLightbox()) {
+        close()
+      }
       return
     }
     if (event.key === 'Tab') {
@@ -2565,6 +2747,12 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
         selected = ALL
         renaming = null
         deps.onSelectRequest?.(ALL)
+      }
+      // A hidden Needs you column comes back.
+      if (!shown.has('needs_you')) {
+        shown.add('needs_you')
+        saveShown()
+        renderColumnsPick()
       }
       // The list goes back to its top, where All is; Archived folds away.
       showArchived = false

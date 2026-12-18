@@ -11,6 +11,7 @@ import {
   type EventActor,
   type ItemDetail,
   type ItemEvent,
+  type ItemAttachment,
   type ItemLink,
   type ItemQuestion,
   type ItemStatus
@@ -260,6 +261,22 @@ export function normaliseEvent(
   }
   if (arr(data.images).length > 0) {
     event.images = arr(data.images).length
+  }
+  // Files attached to the comment (`--file`): the CLI lists them under `images`, each with its name,
+  // its path under Orca's attachments folder and its size.
+  const files = [...arr(data.images), ...arr(data.files), ...arr(data.attachments)]
+    .map((entry): ItemAttachment | null => {
+      if (!isObject(entry) || !optStr(entry.path)) {
+        return null
+      }
+      const path = str(entry.path)
+      const name = optStr(entry.name) ?? path.split(/[\\/]/).pop() ?? path
+      const bytes = typeof entry.bytes === 'number' && Number.isFinite(entry.bytes) ? entry.bytes : typeof entry.size === 'number' && Number.isFinite(entry.size) ? entry.size : null
+      return { name, path, bytes }
+    })
+    .filter((entry): entry is ItemAttachment => entry !== null)
+  if (files.length > 0) {
+    event.attachments = files
   }
   return event
 }

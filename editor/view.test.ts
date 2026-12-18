@@ -311,6 +311,113 @@ test('the box opens at the newest activity, and a send brings the new card into 
   assert.equal(top, 700)
 })
 
+test('a comment\'s attachments: images as thumbnails (press: full size, Esc closes it, not the box), other files as tags', async () => {
+  window = new Window()
+  const doc = window.document as unknown as Document
+  const board = await loadBoard(fixtureRunner(), () => 10_000)
+  const detail = await loadItemDetail(fixtureRunner(), 7)
+  const events = [
+    ...detail.events,
+    {
+      id: 'e80',
+      kind: 'commented',
+      at: 9_500,
+      actor: { kind: 'bot' as const, botId: 'bot-alpha', botName: 'alpha', chatId: null },
+      text: 'Screens attached',
+      images: 3,
+      attachments: [
+        { name: 'shot.png', path: 'C:\\att\\u1\\shot.png', bytes: 1000 },
+        { name: 'huge.png', path: 'C:\\att\\u1\\huge.png', bytes: 6 * 1024 * 1024 },
+        { name: 'notes.pdf', path: 'C:\\att\\u1\\notes.pdf', bytes: 2048 }
+      ]
+    }
+  ]
+  const read: string[] = []
+  const openedFiles: string[] = []
+  view = mountBoardView(doc, {
+    now: () => 10_000,
+    detail: async () => ({ ...detail, events }),
+    answerPreview: true,
+    answer: async () => undefined,
+    readAttachment: async (path) => {
+      read.push(path)
+      return 'data:image/png;base64,iVBORw0KGgo='
+    },
+    openAttachment: async (path) => {
+      openedFiles.push(path)
+    }
+  })
+  view.update(board)
+  card(doc, 7).click()
+  await settle()
+  await settle()
+  const files = doc.querySelector<HTMLElement>('.tl .files')!
+  // One thumbnail (the big image is a tag), read once through the worker.
+  assert.equal(files.querySelectorAll('.thumb img').length, 1)
+  assert.equal(files.querySelector<HTMLImageElement>('.thumb img')!.getAttribute('src'), 'data:image/png;base64,iVBORw0KGgo=')
+  assert.deepEqual(read, ['C:\\att\\u1\\shot.png'])
+  assert.deepEqual(Array.from(files.querySelectorAll('.file-chip')).map((chip) => chip.textContent), ['📄 huge.png · 6.0 MB', '📄 notes.pdf · 2 KB'])
+  // Press: full size over the board; Esc closes it and leaves the box open.
+  files.querySelector<HTMLButtonElement>('.thumb')!.click()
+  const lightbox = doc.querySelector<HTMLElement>('.lightbox')!
+  assert.equal(lightbox.hidden, false)
+  assert.equal(lightbox.querySelector('img')?.getAttribute('src'), 'data:image/png;base64,iVBORw0KGgo=')
+  key(doc, 'Escape')
+  assert.equal(lightbox.hidden, true)
+  assert.equal(scrim(doc).hidden, false)
+  // A file tag opens the file (the worker decides how).
+  ;(files.querySelectorAll<HTMLButtonElement>('.file-chip')[1])!.click()
+  await settle()
+  assert.deepEqual(openedFiles, ['C:\\att\\u1\\notes.pdf'])
+})
+
+test('the shown columns: unchecked ones hide, the choice is saved, one always stays, Show Needs You brings it back', async () => {
+  window = new Window()
+  const doc = window.document as unknown as Document
+  const board = await loadBoard(fixtureRunner(), () => 10_000)
+  const saved: string[][] = []
+  view = mountBoardView(doc, {
+    now: () => 10_000,
+    detail: () => new Promise(() => undefined),
+    shownStatuses: ['needs_you', 'in_progress', 'waiting'],
+    onShownStatusesChange: (statuses) => {
+      saved.push(statuses)
+    }
+  })
+  view.update(board)
+  const shownCols = () => Array.from(doc.querySelectorAll<HTMLElement>('.col')).map((col) => col.dataset.status)
+  assert.deepEqual(shownCols(), ['needs_you', 'in_progress', 'waiting'])
+  const box = (status: string) => doc.querySelector<HTMLInputElement>(`.cols-menu input[value="${status}"]`)!
+  const W = doc.defaultView as unknown as typeof globalThis
+  const toggle = (status: string) => {
+    const input = box(status)
+    input.checked = !input.checked
+    input.dispatchEvent(new W.Event('change'))
+  }
+  assert.equal(box('done').checked, false)
+  assert.match(doc.querySelector('.cols-pick summary')?.textContent ?? '', /Columns 3\/6/)
+  toggle('done')
+  assert.deepEqual(shownCols(), ['needs_you', 'in_progress', 'waiting', 'done'])
+  assert.deepEqual(saved.at(-1), ['needs_you', 'in_progress', 'waiting', 'done'])
+  toggle('in_progress')
+  toggle('waiting')
+  toggle('done')
+  assert.deepEqual(shownCols(), ['needs_you'])
+  // The last one can't go.
+  assert.equal(box('needs_you').disabled, true)
+  toggle('needs_you')
+  assert.deepEqual(shownCols(), ['needs_you'])
+  // Needs you hidden, then Show Needs You: it comes back.
+  toggle('canceled')
+  toggle('needs_you')
+  assert.deepEqual(shownCols(), ['canceled'])
+  view.showNeedsYou()
+  assert.deepEqual(shownCols(), ['needs_you', 'canceled'])
+  assert.deepEqual(saved.at(-1), ['needs_you', 'canceled'])
+  // The request list still counts every item.
+  assert.match(doc.querySelector('.req[data-req="all"]')?.textContent ?? '', /5/)
+})
+
 test('a question no longer waiting (answered in Orca, or the item moved on) has no buttons', async () => {
   window = new Window()
   const doc = window.document as unknown as Document

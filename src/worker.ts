@@ -21,7 +21,8 @@ import {
 import { sendAnswer, sendFromOwnTerminal } from './answer'
 import { AttachmentStore } from './attachments'
 import { Outbox, type SendOutcome } from './outbox'
-import { cliRunner, openWithOs, resolveOrca } from './cli'
+import { cliRunner, openWithOs, resolveOrca, revealWithOs } from './cli'
+import { checkedAttachment, readImagePiece, safeToOpen } from './item-files'
 import { botItemUrl } from './links'
 import { langOf, translator, type Lang } from './i18n'
 import { hideIds } from './requests'
@@ -464,6 +465,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
     orca.log(`queued reply ${entry.id} on item ${number}${names.length ? ` with ${names.length} file(s)` : ''}`)
     return entry
+  })
+
+  // Local fork: files attached to items' comments, read only from Orca's attachments folder.
+  orca.panels.handle('attachment.read', async (input) => readImagePiece(input?.path, input?.offset))
+
+  orca.panels.handle('attachment.open', async (input) => {
+    const file = checkedAttachment(input?.path)
+    if (safeToOpen(file.path)) {
+      await openWithOs(file.path)
+      orca.log(`opened an attachment with the system: ${file.path.split(/[\\/]/).pop()}`)
+      return { via: 'open' as const }
+    }
+    // Programs and scripts are never run from here: their folder is shown instead.
+    await revealWithOs(file.path)
+    orca.log(`showed an attachment in its folder: ${file.path.split(/[\\/]/).pop()}`)
+    return { via: 'folder' as const }
   })
 
   orca.panels.handle('reply.list', async () => ({ entries: await outbox.list() }))

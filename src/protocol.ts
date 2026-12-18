@@ -173,7 +173,12 @@ export type ItemEvent = {
   made?: { title: string; status?: string; doneMeans?: string }
   links?: ItemLink[]
   images?: number
+  /** Local fork: files attached to the comment, as the CLI lists them (`data.images`). */
+  attachments?: ItemAttachment[]
 }
+
+/** Local fork: one file attached to an item's comment. `path` is under Orca's attachments folder. */
+export type ItemAttachment = { name: string; path: string; bytes: number | null }
 
 /**
  * An owner's answer from the box, as the answer-in-place UI would send it once Orca has an API for
@@ -222,6 +227,15 @@ declare module 'orca' {
     /** Local fork: shows one item in Orca's right-hand panel through `orca://bot/<botId>?botItem=<n>`
      *  (handed to the OS). Refused when the id or number isn't safe for the URL. */
     'item.open': { input: { botId: string; number: number }; output: { url: string } }
+    /** Local fork: one base64 piece of an image attached to an item's comment, from `offset`. Only
+     *  files in Orca's attachments folder, only images, at most 5 MB. */
+    'attachment.read': {
+      input: { path: string; offset?: number }
+      output: { type: string; size: number; offset: number; data: string; done: boolean }
+    }
+    /** Local fork: an attachment opened with the system (documents and pictures), or else shown in
+     *  its folder. Only files in Orca's attachments folder. */
+    'attachment.open': { input: { path: string }; output: { via: 'open' | 'folder' } }
     /** Local fork: puts a reply from the box in the worker's outbox and answers at once; the
      *  worker sends the outbox in order, in the background. `bot` and `quote` are for the card. */
     'reply.enqueue': { input: AnswerInput & { bot?: string; quote?: string; fileNames?: string[] }; output: OutboxEntry }

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0-local.7 (local fork)
+
+- A comment's attachments (`orca bot item comment --file`, listed by the CLI as `data.images` with
+  name, path and size) show on its card: images as thumbnails (press: full size; Esc or a press
+  closes it), other files as name tags (press: opened by the system for documents and pictures, or
+  shown in their folder for anything else). The worker reads them (`attachment.read`, base64
+  pieces shown as `data:` URIs; `attachment.open`), only from Orca's `agent-session-attachments`
+  folder (links followed first); images over 5 MB show by name only.
+- "Columns" on the board's toolbar: check which status columns show. Kept in the plugin's storage;
+  all by default; at least one stays; Show Needs You brings Needs you back; the request list still
+  counts every item.
+
 ## 0.3.0-local.6 (local fork)
 
 - A question's replies stand one per row, full width, as in Orca: number on the left, the label

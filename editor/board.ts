@@ -5,6 +5,7 @@
 import { langOf, translator } from '../src/i18n'
 import { EDITS_KEY, loadEdits, readEdits, saveEdits, SELECTED_KEY } from '../src/edits-store'
 import { ALL, compactId, NO_EDITS, parseEdits, type RequestEdits } from '../src/requests'
+import { ITEM_STATUSES, type ItemStatus } from '../src/protocol'
 import { demoDetail, demoSnapshot } from './demo'
 import { syntheticBoard } from './synthetic'
 import { mountBoardView, type BoardView } from './view'
@@ -127,6 +128,9 @@ function measureSearch(words: string[], board: { items: unknown[]; chats?: unkno
 /** Raw bytes per upload piece (about 200 KiB of base64). */
 const PIECE = 150 * 1024
 
+/** Local fork: where the shown status columns are kept. */
+const SHOWN_KEY = 'shownStatuses'
+
 /** How long after a send the board reads again. */
 const AFTER_SEND_READ_MS = 20_000
 
@@ -203,6 +207,8 @@ if (options.source === 'demo') {
     migrated: false
   }))
   const days = await orca.settings.get('archiveAfterDays').catch(() => undefined)
+  // Local fork: the status columns shown, kept in the plugin's storage (all until changed).
+  const shownStatuses = await orca.storage.get(SHOWN_KEY).catch(() => undefined)
   startLive(
     mountBoardView(document, {
       locale,
@@ -210,6 +216,8 @@ if (options.source === 'demo') {
       selectedRequest: kept.selected,
       ...(typeof days === 'number' && days >= 0 ? { archiveAfterDays: days } : {}),
       savedText: kept.savedText,
+      ...(Array.isArray(shownStatuses) ? { shownStatuses: shownStatuses.filter((status): status is ItemStatus => typeof status === 'string' && (ITEM_STATUSES as readonly string[]).includes(status)) } : {}),
+      onShownStatusesChange: (statuses) => orca.storage.set(SHOWN_KEY, statuses as never),
       // A refused save (one stored value holds 256 KiB) is shown on the board, never dropped.
       onEditsChange: (edits) => saveEdits(orca.storage, edits),
       onSelectRequest: (id) => {
@@ -227,12 +235,33 @@ if (options.source === 'demo') {
       retry: (id) => orca.plugin.request('reply.retry', { id }, { timeoutMs: 30_000 }),
       // "+" files go to the worker in base64 pieces (a request carries JSON only).
       attach: (file) => uploadFile(file),
+      // Comment attachments: the worker reads them (only from Orca's attachments folder) in pieces.
+      readAttachment: (path) => readImage(path),
+      openAttachment: (path) => orca.plugin.request('attachment.open', { path }, { timeoutMs: 30_000 }),
       afterSend: () => refreshSoon(),
       openExternal: (url) => {
         void orca.shell?.openExternal(url).catch(() => undefined)
       }
     })
   )
+}
+
+/** An attached image as a `data:` URI, read by the worker in base64 pieces (each a whole number of
+ *  3-byte groups, so the pieces join). */
+async function readImage(path: string): Promise<string> {
+  const parts: string[] = []
+  let offset = 0
+  let type = 'image/png'
+  for (let piece = 0; piece < 64; piece++) {
+    const answer = await orca.plugin.request('attachment.read', { path, offset }, { timeoutMs: 30_000 })
+    type = answer.type
+    parts.push(answer.data)
+    offset = answer.offset + Math.floor((answer.data.length * 3) / 4) - (answer.data.endsWith('==') ? 2 : answer.data.endsWith('=') ? 1 : 0)
+    if (answer.done) {
+      return `data:${type};base64,${parts.join('')}`
+    }
+  }
+  throw new Error('image too large')
 }
 
 async function uploadFile(file: File): Promise<string> {
