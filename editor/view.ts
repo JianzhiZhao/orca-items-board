@@ -1,7 +1,7 @@
 // The wide board and its floating box, drawn into any Document: Orca's editor frame at run time,
 // happy-dom in tests. It knows nothing of Orca; editor/board.ts feeds it snapshots and details.
 import { htmlLang, langOf, relativeTime as relative, translator, type MessageKey, type Translate } from '../src/i18n'
-import type { AnswerInput, BoardItem, BoardSnapshot, Decision, ItemDetail, ItemEvent, ItemLink, ItemStatus } from '../src/protocol'
+import { RECORD_PREFIX, type AnswerInput, type BoardItem, type BoardSnapshot, type Decision, type ItemDetail, type ItemEvent, type ItemLink, type ItemStatus, type PendingReply } from '../src/protocol'
 import {
   ALL,
   buildRequests,
@@ -31,8 +31,17 @@ export type BoardViewDeps = {
   /** Takes the owner to the item's bot in Orca, to answer there ("Answer in Orca ↗"). `workspace`:
    *  its Home is now in front; `link`: Orca was asked through `orca://bot/<id>`, which may not show. */
   openBot?: (item: BoardItem) => Promise<{ via: 'workspace' | 'link' | 'item' }>
-  /** Sends the owner's answer from the box. Only used while the answer-in-place UI is on. */
-  answer?: (item: BoardItem, input: AnswerInput) => Promise<void>
+  /** Sends the owner's answer from the box. Only used while the answer-in-place UI is on. Local
+   *  fork: answers what the bot is asked to record (`quote`). */
+  answer?: (item: BoardItem, input: AnswerInput) => Promise<{ quote?: string } | void>
+  /** Local fork: uploads a file picked with the comment box's "+"; answers its id for `files`. */
+  attach?: (file: File) => Promise<string>
+  /** Local fork: replies sent but not yet recorded on their item, kept in the plugin's storage. */
+  pending?: { load(): Promise<PendingReply[]>; save(list: PendingReply[]): Promise<unknown> }
+  /** Local fork: after a send (sent or refused), so the board reads the item again. */
+  afterSend?: () => void
+  /** Local fork: a new id per send (tests pass a fixed one). */
+  newId?: () => string
   /** Draws the answer-in-place UI even though Orca can't take the answer yet (demo and docs only). */
   answerPreview?: boolean
   /** Opens a link's address outside Orca; called from a press only. */
@@ -83,6 +92,10 @@ const STATUS_COLOR: Record<ItemStatus, string> = {
 const RECENT_CLOSED = 20
 /** The box shows the newest events; older ones behind "Show N older events". */
 const RECENT_EVENTS = 10
+/** Local fork: attachment limits, the same as the worker's (src/attachments.ts). */
+const ATTACH_FILE_MB = 10
+const ATTACH_TOTAL_MB = 25
+const ATTACH_COUNT = 10
 /** Rows of the request list drawn at once; more are drawn as it scrolls (ADR 0015). */
 const ROW_CHUNK = 30
 /** The Archived heading's place among the list's rows. */
@@ -229,6 +242,19 @@ button { font: inherit; color: inherit; }
 .footbar { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
 .free:focus-visible { outline: none; }
 .sent { color: var(--st-done); font-size: 11px; }
+.qa-status { font-size: 11.5px; color: var(--orca-muted-foreground); }
+.qa-status:empty { display: none; }
+.qa-status.ok, .footnote.result.ok { color: var(--st-done); }
+.qa-status.err, .footnote.result.err { color: var(--orca-destructive); font-weight: 600; }
+.qa-status.busy, .footnote.result.busy { color: var(--orca-foreground); }
+.qa.answered .tag.done { font-size: 10px; color: var(--st-done); border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; font-weight: 600; }
+.ev.pending { border-style: dashed; opacity: .85; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips[hidden] { display: none; }
+.chip-file { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; background: var(--orca-muted); border: 1px solid var(--orca-border); border-radius: 6px; padding: 2px 4px 2px 8px; max-width: 100%; }
+.chip-x { all: unset; cursor: pointer; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 4px; color: var(--orca-muted-foreground); }
+.chip-x:hover { background: var(--orca-accent); color: var(--orca-foreground); }
+.chip-x:focus-visible { outline: 2px solid var(--orca-ring); }
 .notice { display: flex; gap: 10px; align-items: center; margin: 8px 14px 0; padding: 8px 12px; border-radius: 6px;
   background: color-mix(in srgb, var(--st-progress) 16%, var(--orca-card)); border: 1px solid color-mix(in srgb, var(--st-progress) 45%, var(--orca-border)); }
 .notice[hidden] { display: none !important; }
@@ -539,12 +565,36 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
   const detailOf = new Map<number, { lastEventId: string | null; value: ItemDetail }>()
   const olderShown = new Set<number>()
   let detailError: string | null = null
-  /** Answer-in-place drafts per item: the comment box's text, and whether a message went out. */
-  const drafts = new Map<number, { text: string; sent: boolean }>()
-  const draftOf = (item: BoardItem): { text: string; sent: boolean } => {
-    const draft = drafts.get(item.number) ?? { text: '', sent: false }
+  /** Answer-in-place drafts per item: the comment box's text and files, the last outcome, and the
+   *  id of the send under way (kept for a retry, so a send that did go out is never repeated). */
+  type Draft = { text: string; files: File[]; sent: boolean; error: string | null; requestId: string | null }
+  const drafts = new Map<number, Draft>()
+  const draftOf = (item: BoardItem): Draft => {
+    const draft = drafts.get(item.number) ?? { text: '', files: [], sent: false, error: null, requestId: null }
     drafts.set(item.number, draft)
     return draft
+  }
+  const newId = deps.newId ?? (() => (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 14)}`))
+  /** Local fork: per item, the text last sent and when: the same words again within a couple of
+   *  minutes are taken as a repeat and not sent. */
+  const lastSent = new Map<number, { text: string; at: number }>()
+  const REPEAT_MS = 2 * 60 * 1000
+  /** Local fork: replies sent but not yet on their item's history (the "You (sent…)" cards). */
+  let pendingReplies: PendingReply[] = []
+  const PENDING_MAX = 50
+  const PENDING_DAYS = 7
+  void deps.pending
+    ?.load()
+    .then((list) => {
+      pendingReplies = Array.isArray(list) ? list.filter((entry) => entry && typeof entry.quote === 'string') : []
+      if (current && !scrim.hidden) {
+        main.querySelector('.tl')?.replaceWith(renderTimeline(current))
+      }
+    })
+    .catch(() => undefined)
+  const savePending = (): void => {
+    pendingReplies = pendingReplies.filter((entry) => now() - entry.at < PENDING_DAYS * 86_400_000).slice(-PENDING_MAX)
+    void deps.pending?.save(pendingReplies)?.catch?.(() => undefined)
   }
   /** Local fork: per item, the reply last sent with a press ("decision:reply"), drawn pressed. */
   const sentPick = new Map<number, string>()
@@ -1475,20 +1525,25 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     return chip
   }
 
-  /** The asked question's replies as buttons: a press sends that reply to the bot at once. */
+  /** The asked question's replies as buttons: a press sends that reply to the bot at once, with its
+   *  outcome (sending, sent, refused) right under the buttons. After a send they stay shown, pressed
+   *  one marked, until the item moves on. */
   function questionOptions(item: BoardItem, decisions: readonly Decision[]): HTMLElement {
     const wrap = el('div', 'qa')
+    const sentKey = sentPick.get(item.number)
     let ordinal = 0
     for (const decision of decisions) {
       wrap.append(el('div', 'q', decision.question))
       const options = el('div', 'opts')
       for (const reply of decision.replies) {
         ordinal += 1
+        const key = `${decision.index}:${reply.index}`
         const option = el('button', reply.recommended ? 'opt rec' : 'opt')
         option.type = 'button'
         option.dataset.ordinal = String(ordinal)
         option.title = t('replyWith', { bot: item.bot.name })
-        option.setAttribute('aria-pressed', sentPick.get(item.number) === `${decision.index}:${reply.index}` ? 'true' : 'false')
+        option.setAttribute('aria-pressed', sentKey === key ? 'true' : 'false')
+        option.disabled = sending || sentKey !== undefined
         option.append(el('span', 'n', String(ordinal)), el('span', undefined, reply.label))
         if (reply.recommended) {
           option.append(el('span', 'tag', t('recommended')))
@@ -1496,13 +1551,43 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
         if (reply.detail) {
           option.append(el('span', 'detail', reply.detail))
         }
-        option.addEventListener('click', () => {
-          sendAnswer(item, [{ decision: decision.index, replies: [reply.index] }], '', `${decision.index}:${reply.index}`)
+        option.addEventListener('click', (event) => {
+          event.stopPropagation()
+          sendAnswer(item, [{ decision: decision.index, replies: [reply.index] }], '', key, reply.label)
         })
         options.append(option)
       }
       wrap.append(options)
     }
+    const status = el('div', 'qa-status')
+    status.setAttribute('role', 'status')
+    const draft = draftOf(item)
+    if (sentKey !== undefined) {
+      const [d, r] = sentKey.split(':').map(Number)
+      const label = decisions.find((decision) => decision.index === d)?.replies.find((reply) => reply.index === r)?.label ?? ''
+      status.className = 'qa-status ok'
+      status.textContent = t('sentPick', { bot: item.bot.name, label })
+    } else if (draft.error && draft.error.startsWith('pick:')) {
+      status.className = 'qa-status err'
+      status.textContent = draft.error.slice(5)
+    }
+    wrap.append(status)
+    return wrap
+  }
+
+  /** The question's replies to read, for a question no longer waiting (answered, or moved on). */
+  function answeredOptions(decisions: readonly Decision[]): HTMLElement {
+    const wrap = el('div', 'qa answered')
+    const head = el('div', 'q')
+    head.append(el('span', 'tag done', t('answered')))
+    wrap.append(head)
+    wrap.append(
+      markdown(
+        decisions
+          .map((decision) => `**${decision.question}**\n${decision.replies.map((reply) => `- ${reply.label}${reply.recommended ? t('recommendedInline') : ''}`).join('\n')}`)
+          .join('\n\n')
+      )
+    )
     return wrap
   }
 
@@ -1559,6 +1644,9 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
       if (live) {
         // The question waiting on the owner: its replies to press, as in Orca.
         evBody.append(questionOptions(item, item.question!.decisions))
+      } else if (answerInPlace()) {
+        // Not waiting any more: the replies to read, marked answered.
+        evBody.append(answeredOptions(event.ask.decisions))
       } else {
         evBody.append(
           markdown(
@@ -1598,12 +1686,15 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
       }
       // The card that takes the replies: the event that asked, else the newest ask in the history.
       const asks = events.filter((event) => event.ask)
-      const liveAsk = asks.find((event) => event.id === item.question?.eventId)?.id ?? asks.at(-1)?.id ?? null
+      const asked = asks.find((event) => event.id === item.question?.eventId) ?? asks.at(-1) ?? null
+      // An ask the owner already answered (in Orca, or from here) takes no more presses.
+      const answeredLater = !!asked && events.some((event) => event.actor.kind === 'owner' && event.answers === asked.id)
+      const liveAsk = asked && !answeredLater ? asked.id : null
       timeline.append(...events.slice(hidden).map((event) => eventRow(event, item, liveAsk)))
     }
     // The question waiting on the owner, when its event isn't drawn (history loading, or older).
     const question = item.question
-    if (answerInPlace() && item.status === 'needs_you' && question && !timeline.querySelector('.opt')) {
+    if (answerInPlace() && item.status === 'needs_you' && question && !timeline.querySelector('.qa')) {
       const card = el('div', 'ev-q ask')
       const qBody = el('div', 'ev-b')
       const top = el('div', 'ev-h')
@@ -1616,6 +1707,31 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
       }
       qBody.append(questionOptions(item, question.decisions))
       card.append(avatar(item.bot.name), qBody)
+      timeline.append(card)
+    }
+    // Replies sent from here that the bot hasn't recorded on the item yet.
+    if (cached) {
+      const recorded = events.filter((event) => event.actor.kind === 'bot' && (event.text ?? '').includes(RECORD_PREFIX))
+      const squash = (text: string): string => text.replace(/\s+/g, '')
+      const before = pendingReplies.length
+      pendingReplies = pendingReplies.filter(
+        (entry) =>
+          entry.number !== item.number ||
+          !recorded.some((event) => event.at >= entry.at - 60_000 && squash(event.text ?? '').includes(squash(entry.quote).slice(0, 40)))
+      )
+      if (pendingReplies.length !== before) {
+        savePending()
+      }
+    }
+    for (const entry of pendingReplies.filter((reply) => reply.number === item.number)) {
+      const card = el('div', 'ev owner pending')
+      const pBody = el('div', 'ev-b')
+      const top = el('div', 'ev-h')
+      const line = el('span', 'line')
+      line.append(el('b', 'who', t('pendingWho', { bot: entry.bot })))
+      top.append(line, el('span', 'when', when(entry.at)))
+      pBody.append(top, markdown(entry.quote))
+      card.append(avatar(t('you'), true), pBody)
       timeline.append(card)
     }
     return timeline
@@ -1654,6 +1770,16 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     }
     deps.openBot(item).then(
       ({ via }) => {
+        if (button) {
+          button.disabled = false
+        }
+        if (via === 'item' && answerInPlace()) {
+          // The item opened on Orca's right; the box stays, so a draft here isn't lost.
+          if (result) {
+            result.textContent = t('openedItem', { bot: item.bot.name, n: item.number })
+          }
+          return
+        }
         // The bot's screen is where the answer happens now: close the box and say what to do there.
         close()
         noticeText.textContent =
@@ -1712,95 +1838,197 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     }
   }
 
-  /** Local fork: sends the owner's reply (a pressed reply, or the comment box's text) to the bot. */
-  function sendAnswer(item: BoardItem, picks: AnswerInput['picks'], text: string, pickKey: string | null): void {
+  /** Local fork: sends the owner's reply (a pressed reply, or the comment box's text and files) to
+   *  the bot. One send at a time: presses, Send and the box wait while one is under way. */
+  function sendAnswer(item: BoardItem, picks: AnswerInput['picks'], text: string, pickKey: string | null, pickLabel = ''): void {
     if (!deps.answer || sending) {
       return
     }
+    const draft = draftOf(item)
+    const files = pickKey ? [] : [...draft.files]
+    const repeat = lastSent.get(item.number)
+    if (!pickKey && text && !files.length && repeat && repeat.text === text && now() - repeat.at < REPEAT_MS) {
+      draft.error = t('alreadySent', { bot: item.bot.name })
+      renderFoot(item)
+      return
+    }
     sending = true
-    const busy = (on: boolean): void => {
-      float.querySelectorAll<HTMLButtonElement>('.opt, .send.round').forEach((button) => {
-        button.disabled = on || (button.classList.contains('round') && !draftOf(item).text.trim())
+    draft.error = null
+    // A retry of the same words keeps the id: if the first try did go out, the worker won't repeat it.
+    draft.requestId ??= newId()
+    const requestId = draft.requestId
+    const redraw = (): void => {
+      if (current?.number === item.number && !scrim.hidden) {
+        renderFoot(item)
+        main.querySelector('.tl')?.replaceWith(renderTimeline(item))
+      }
+    }
+    redraw()
+    const status = (words: string, kind: 'busy' | 'err' | 'ok'): void => {
+      const box = foot.querySelector<HTMLElement>('.result')
+      if (box) {
+        box.className = `footnote result ${kind}`
+        box.textContent = words
+      }
+      const qa = pickKey ? float.querySelector<HTMLElement>('.qa-status') : null
+      if (qa) {
+        qa.className = `qa-status ${kind}`
+        qa.textContent = words
+      }
+    }
+    status(files.length ? t('uploading') : t('sendingTo', { bot: item.bot.name }), 'busy')
+    void (async () => {
+      const ids: string[] = []
+      for (const file of files) {
+        ids.push(await deps.attach!(file))
+      }
+      return deps.answer!(item, {
+        number: item.number,
+        questionId: item.question?.eventId ?? null,
+        picks,
+        text,
+        requestId,
+        ...(ids.length ? { files: ids } : {})
       })
-    }
-    busy(true)
-    const result = foot.querySelector<HTMLElement>('.result')
-    if (result) {
-      result.textContent = t('sending')
-    }
-    deps
-      .answer(item, { number: item.number, questionId: item.question?.eventId ?? null, picks, text })
-      .then(
-        () => {
-          sending = false
-          const draft = draftOf(item)
-          draft.sent = true
-          if (text) {
-            draft.text = ''
-          }
-          if (pickKey) {
-            sentPick.set(item.number, pickKey)
-          }
-          if (current?.number === item.number && !scrim.hidden) {
-            renderFoot(item)
-            main.querySelector('.tl')?.replaceWith(renderTimeline(item))
-          }
-        },
-        (error: unknown) => {
-          // The owner's words stay in the box, to send again.
-          sending = false
-          busy(false)
-          const box = foot.querySelector<HTMLElement>('.result')
-          if (box) {
-            box.textContent = t('sendFailed', { error: error instanceof Error ? error.message : String(error) })
-          }
+    })().then(
+      (result) => {
+        sending = false
+        draft.sent = true
+        draft.requestId = null
+        if (pickKey) {
+          sentPick.set(item.number, pickKey)
+        } else {
+          draft.text = ''
+          draft.files = []
+          lastSent.set(item.number, { text, at: now() })
         }
-      )
+        const quote = (result && typeof result.quote === 'string' && result.quote) || [pickLabel, text].filter(Boolean).join('\n') || files.map((file) => file.name).join('、')
+        pendingReplies.push({ id: requestId, number: item.number, bot: item.bot.name, quote, at: now() })
+        savePending()
+        redraw()
+        deps.afterSend?.()
+      },
+      (error: unknown) => {
+        // The owner's words and files stay in the box, to send again (with the same id).
+        sending = false
+        const words = t('sendFailed', { error: error instanceof Error ? error.message : String(error) })
+        draft.error = pickKey ? `pick:${words}` : words
+        redraw()
+        status(words, 'err')
+        deps.afterSend?.()
+      }
+    )
   }
 
-  /** The comment box, as Orca's: text, "+" (opens the item in Orca), position, a round Send. Replies
-   *  to a question are buttons on its card in the activity; 1–9 press them, ⌘/Ctrl+Enter sends. */
+  /** The comment box, as Orca's: text, "+" (attach files), position, a round Send. Replies to a
+   *  question are buttons on its card in the activity; 1–9 press them, Enter or ⌘/Ctrl+Enter sends. */
   function renderAnswerInPlace(item: BoardItem): void {
     const draft = draftOf(item)
     const composer = el('div', 'composer')
+    const chips = el('div', 'chips')
     const free = el('textarea', 'free')
     free.rows = 1
     free.setAttribute('aria-label', t('freeLabel'))
     free.placeholder = t('freePlaceholder')
     free.value = draft.text
+    free.disabled = sending
     const cbar = el('div', 'cbar')
     const send = svgButton('send round', ICON.up, t('sendTo', { bot: item.bot.name }))
-    send.disabled = sending || draft.text.trim() === ''
+    const ready = (): boolean => !sending && (draft.text.trim() !== '' || draft.files.length > 0)
+    send.disabled = !ready()
     free.addEventListener('input', () => {
+      if (draft.text !== free.value) {
+        // Different words: a new send, with a new id.
+        draft.requestId = null
+      }
       draft.text = free.value
-      send.disabled = sending || draft.text.trim() === ''
+      send.disabled = !ready()
     })
     free.addEventListener('keydown', (event) => {
       // Enter sends, Shift+Enter is a new line; never mid-conversion (IME).
-      if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.isComposing) {
+      if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault()
+        event.stopPropagation()
         send.click()
       }
     })
-    send.addEventListener('click', () => {
-      const text = draft.text.trim()
-      if (text) {
-        sendAnswer(item, [], text, null)
+    send.addEventListener('click', (event) => {
+      event.stopPropagation()
+      if (ready()) {
+        sendAnswer(item, [], draft.text.trim(), null)
       }
     })
-    if (deps.openBot) {
-      const plus = el('button', 'send go plus', '+')
+    const drawChips = (): void => {
+      chips.replaceChildren(
+        ...draft.files.map((file, index) => {
+          const chip = el('span', 'chip-file', `${file.name} · ${Math.max(1, Math.round(file.size / 1024))} KB`)
+          const remove = el('button', 'chip-x', '×')
+          remove.type = 'button'
+          remove.setAttribute('aria-label', t('removeFile', { name: file.name }))
+          remove.disabled = sending
+          remove.addEventListener('click', (event) => {
+            event.stopPropagation()
+            draft.files.splice(index, 1)
+            draft.requestId = null
+            drawChips()
+            send.disabled = !ready()
+          })
+          chip.append(remove)
+          return chip
+        })
+      )
+      chips.hidden = draft.files.length === 0
+    }
+    drawChips()
+    if (deps.attach) {
+      // "+" attaches files, as in Orca: the frame reads them; the worker sends them with --file.
+      const picker = el('input', 'picker')
+      picker.type = 'file'
+      picker.multiple = true
+      picker.hidden = true
+      picker.tabIndex = -1
+      picker.addEventListener('change', () => {
+        const picked = Array.from(picker.files ?? [])
+        picker.value = ''
+        const result = foot.querySelector<HTMLElement>('.result')
+        for (const file of picked) {
+          const total = draft.files.reduce((sum, entry) => sum + entry.size, 0) + file.size
+          if (draft.files.length >= ATTACH_COUNT) {
+            if (result) result.textContent = t('attachTooMany', { n: ATTACH_COUNT })
+            break
+          }
+          if (file.size > ATTACH_FILE_MB * 1024 * 1024 || total > ATTACH_TOTAL_MB * 1024 * 1024) {
+            if (result) result.textContent = t('attachTooBig', { name: file.name, max: ATTACH_FILE_MB, total: ATTACH_TOTAL_MB })
+            continue
+          }
+          draft.files.push(file)
+          draft.requestId = null
+        }
+        drawChips()
+        send.disabled = !ready()
+      })
+      const plus = el('button', 'send plus', '+')
       plus.type = 'button'
-      plus.setAttribute('aria-label', t('goAnswer'))
-      plus.title = t('goAnswerTitle', { bot: item.bot.name })
-      plus.addEventListener('click', () => openInOrca(item, plus))
-      cbar.append(plus)
+      plus.setAttribute('aria-label', t('attach'))
+      plus.title = t('attach')
+      plus.disabled = sending
+      plus.addEventListener('click', (event) => {
+        event.stopPropagation()
+        picker.click()
+      })
+      cbar.append(plus, picker)
     }
     cbar.append(stepper, send)
-    composer.append(free, cbar)
+    composer.append(chips, free, cbar)
     const result = el('div', 'footnote result')
     result.setAttribute('role', 'status')
-    if (draft.sent) {
+    if (sending) {
+      result.className = 'footnote result busy'
+      result.textContent = t('sendingTo', { bot: item.bot.name })
+    } else if (draft.error && !draft.error.startsWith('pick:')) {
+      result.className = 'footnote result err'
+      result.textContent = draft.error
+    } else if (draft.sent) {
       result.append(el('span', 'sent', t('sent', { bot: item.bot.name })))
     }
     foot.append(composer, result, el('div', 'footnote', t('botMessageNote', { bot: item.bot.name })))

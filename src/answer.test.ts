@@ -147,3 +147,17 @@ test('the sending terminal is reused while live, and made again (unfocused, titl
   await senderTerminal(run, store, 'identity:abc')
   assert.equal(calls.splice(0)[0]![1], 'create')
 })
+
+test('the bot is asked to record the owner\'s words on the item, and files go with --file', async () => {
+  const { needs, waiting } = await items()
+  const picked = answerMessage(needs, { number: 7, questionId: 'e72', picks: [{ decision: 0, replies: [1] }], text: 'and tag it' })
+  const label = needs.question!.decisions[0]!.replies[1]!.label
+  assert.equal(picked.quote, `${label}\nand tag it`)
+  assert.ok(picked.body.includes('請先在這個項目上留言記錄主人的話（格式：You said in Bot Items Board: <原文>），再依此處理。'))
+  assert.ok(picked.body.endsWith(`原文：${label}\nand tag it\n`))
+  const withFiles = answerMessage(waiting, { number: 5, questionId: null, picks: [], text: '' }, ['a.png'])
+  assert.ok(withFiles.body.includes('附件：a.png'))
+  assert.equal(withFiles.quote, '（附件：a.png）')
+  const args = sendArgs(waiting, 's', 'body.txt', 'term_a', ['C:\\x\\a.png', 'C:\\x\\b.txt'])
+  assert.deepEqual(args.slice(args.indexOf('--body-file')), ['--body-file', 'body.txt', '--file', 'C:\\x\\a.png', '--file', 'C:\\x\\b.txt', '--json'])
+})

@@ -5,6 +5,7 @@
 import { langOf, translator } from '../src/i18n'
 import { EDITS_KEY, loadEdits, readEdits, saveEdits, SELECTED_KEY } from '../src/edits-store'
 import { ALL, compactId, NO_EDITS, parseEdits, type RequestEdits } from '../src/requests'
+import type { PendingReply } from '../src/protocol'
 import { demoDetail, demoSnapshot } from './demo'
 import { syntheticBoard } from './synthetic'
 import { mountBoardView, type BoardView } from './view'
@@ -211,14 +212,50 @@ if (options.source === 'demo') {
         await orca.plugin.request('item.open', { botId: item.bot.id, number: item.number }, { timeoutMs: 30_000 })
         return { via: 'item' as const }
       },
-      answer: async (_item, input) => {
-        await orca.plugin.request('item.answer', input, { timeoutMs: 60_000 })
+      answer: (_item, input) => orca.plugin.request('item.answer', input, { timeoutMs: 120_000 }),
+      // "+" files go to the worker in base64 pieces (a request carries JSON only).
+      attach: (file) => uploadFile(file),
+      pending: {
+        load: async () => {
+          const value = await orca.storage.get(PENDING_KEY)
+          return Array.isArray(value) ? (value as unknown as PendingReply[]) : []
+        },
+        save: (list) => orca.storage.set(PENDING_KEY, list as never)
       },
+      afterSend: () => refreshSoon(),
       openExternal: (url) => {
         void orca.shell?.openExternal(url).catch(() => undefined)
       }
     })
   )
+}
+
+/** Local fork: replies sent from the box that the bot hasn't recorded yet (storage:own). */
+const PENDING_KEY = 'pendingReplies'
+/** Raw bytes per upload piece (about 200 KiB of base64). */
+const PIECE = 150 * 1024
+
+/** The board's reads after a send; set once the live board has started. */
+let refreshSoon: () => void = () => undefined
+
+async function uploadFile(file: File): Promise<string> {
+  const { id } = await orca.plugin.request('reply.attach', { op: 'begin', name: file.name, size: file.size })
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    for (let at = 0; at < bytes.length; at += PIECE) {
+      let binary = ''
+      const piece = bytes.subarray(at, at + PIECE)
+      for (let i = 0; i < piece.length; i += 0x8000) {
+        binary += String.fromCharCode(...piece.subarray(i, i + 0x8000))
+      }
+      await orca.plugin.request('reply.attach', { op: 'chunk', id, data: btoa(binary) }, { timeoutMs: 60_000 })
+    }
+    await orca.plugin.request('reply.attach', { op: 'end', id })
+    return id
+  } catch (error) {
+    void orca.plugin.request('reply.attach', { op: 'drop', id }).catch(() => undefined)
+    throw error
+  }
 }
 
 function startLive(view: BoardView): void {
@@ -291,6 +328,7 @@ function startLive(view: BoardView): void {
       (await pollSeconds()) * 1000
     )
   }
+  refreshSoon = () => void refresh(true)
   orca.plugin.on('board.changed', () => void refresh())
   orca.plugin.on('board.focus', () => void takeFocus('event'))
   document.addEventListener('visibilitychange', () => {

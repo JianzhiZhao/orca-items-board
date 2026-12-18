@@ -1,21 +1,30 @@
 # Bot Items Board
 
-> **本機 fork（0.3.0-local.1）。** 這是社群 plugin `penguinwokrs.items-board` 0.3.0（v0.3.0）
+> **本機 fork（0.3.0-local.2）。** 這是社群 plugin `penguinwokrs.items-board` 0.3.0（v0.3.0）
 > 的本機修改版，只給這台電腦自己用，不要推回原作者的 repo。和原版的差別：
 >
 > - **在浮動視窗直接回覆。** 每個項目的浮動視窗底部都有「新增留言…」輸入框（Enter 或
 >   Ctrl+Enter 送出，Shift+Enter 換行）。Needs you 項目的選項按鈕顯示在活動裡那則問題的卡片上，
->   建議的選項有標記，點一下（或按 1–9）就送出。
+>   建議的選項有標記，點一下（或按 1–9）就送出，按鈕下方會顯示「傳送中／已傳給…／無法送出：…」。
+>   問題已經回答過（在 Orca 回答、或項目已不是 Needs you）時，選項只顯示為「已回答」，不能再點。
+> - **附加檔案。** 留言框左下的「+」開檔案選擇，選的檔案顯示在輸入框上方（可移除），送出時以
+>   `--file` 一起傳給 Bot（每個檔案最多 10 MB，合計 25 MB，最多 10 個）。
+> - **送出後的暫時卡片。** 送出成功後，活動最底下會出現「你（已傳給 <Bot>，等待 Bot 記錄）」卡片
+>   （存在 plugin 自己的 storage），等 Bot 在項目上留下對應的 `You said in Bot Items Board: …` 留言後
+>   自動拿掉。
+> - **不會重複送出。** 送出中留言框和按鈕都會鎖住；每次送出帶一個 id，worker 不會把同一個 id 送兩次；
+>   兩分鐘內同一段文字再按送出會被擋下並說明。
 > - **浮動視窗改成 Orca 項目畫面的樣式**：「#編號 標題」、狀態徽章、「項目 N · chat」、負責人／
 >   聊天／完成的定義、活動卡片與連接線、Markdown 內文。配色用 Orca 的 `--orca-*` 主題變數。
 > - **繁體中文介面**：Orca 介面語言是 `zh*` 時顯示 zh-TW。
-> - **「在 Orca 中回覆 ↗」**（留言框左下的「+」，以及資訊區的聊天名稱）改開
->   `orca://bot/<botId>?botItem=<n>`，讓 Orca 右側直接打開那個項目。
+> - **在 Orca 打開項目。** 資訊區的聊天名稱會開 `orca://bot/<botId>?botItem=<n>`，讓 Orca 右側直接打開
+>   那個項目；浮動視窗保持開著，打到一半的留言不會不見。
 >
 > **回覆的限制：** Orca 不讓 CLI 和 plugin 用主人的身分在項目上留言（`bots.items.owner.comment`），
 > 所以這裡送出的是**一則給擁有那個項目的 Bot 的訊息**，不是項目上的正式留言：
 > `orca orchestration send --from <plugin 的 terminal> --to bot:<botId> --item <n> --type handoff
-> --subject '主人在 Bot Items Board 回覆：<標題>' --body-file <暫存檔>`。訊息會進到擁有那個項目的 chat
+> --subject '主人在 Bot Items Board 回覆：<標題>' --body-file <暫存檔> [--file <附件>]…`。內文最後會請 Bot
+> 先在項目上留言記錄主人的話（`You said in Bot Items Board: <原文>`），所以看板和 Orca 右側之後都看得到。訊息會進到擁有那個項目的 chat
 > （那個 chat 不在了就進 Home Chat）。項目本身要等 Bot 處理後才會更新。內文寫到看板資料夾裡的
 > `.replies/` 暫存檔再用 `--body-file` 傳，送完就刪；所有參數以 argv 陣列直接交給 orca，不經過 shell。
 > Orca 的 `orchestration send` 需要一個寄件的 terminal，plugin 會在自己的看板資料夾 workspace 開一個

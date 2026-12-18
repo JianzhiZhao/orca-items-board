@@ -13,6 +13,13 @@ export const ITEM_STATUSES: readonly ItemStatus[] = [
   'canceled'
 ]
 
+/** Local fork: the line a bot is asked to put on the item for a reply from the board, so the board
+ *  and Orca show the owner's words: `You said in Bot Items Board: <the words>`. */
+export const RECORD_PREFIX = 'You said in Bot Items Board:'
+
+/** Local fork: a reply sent from the board that the bot hasn't recorded on the item yet. */
+export type PendingReply = { id: string; number: number; bot: string; quote: string; at: number }
+
 export type BotRef = { id: string; name: string }
 
 export type ItemLink = {
@@ -155,7 +162,18 @@ export type AnswerInput = {
   /** Per decision (by index), the reply indexes picked. Decisions left out are unanswered. */
   picks: { decision: number; replies: number[] }[]
   text: string
+  /** Local fork: one id per send attempt; a repeat of the same id is not sent again. */
+  requestId?: string
+  /** Local fork: attachments uploaded with `reply.attach`, sent with `--file`. */
+  files?: string[]
 }
+
+/** Local fork: a file from the box's "+", uploaded to the worker in pieces. */
+export type AttachInput =
+  | { op: 'begin'; name: string; size: number }
+  | { op: 'chunk'; id: string; data: string }
+  | { op: 'end'; id: string }
+  | { op: 'drop'; id: string }
 
 export type ItemDetail = {
   item: BoardItem
@@ -181,7 +199,9 @@ declare module 'orca' {
     'item.open': { input: { botId: string; number: number }; output: { url: string } }
     /** Local fork: sends the owner's reply to the item's bot as a message (`orca orchestration send
      *  --to bot:<id> --item <n>`). Not a comment on the item: it changes once the bot acts. */
-    'item.answer': { input: AnswerInput; output: { bot: string } }
+    'item.answer': { input: AnswerInput; output: { bot: string; quote: string; duplicate?: boolean } }
+    /** Local fork: uploads an attachment (base64 pieces) into the board folder's `.replies/files`. */
+    'reply.attach': { input: AttachInput; output: { id: string } }
     /** Opens the board in Orca's main area. `needsYou`: on All with the Needs you column shown and
      *  its first card focused (no box). `next`: with the oldest Needs you item's box open. */
     'board.open': { input: { next?: boolean; needsYou?: boolean }; output: { file: string; number: number | null } }

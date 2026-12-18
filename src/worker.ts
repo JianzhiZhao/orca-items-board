@@ -19,6 +19,7 @@ import {
   type Worktree
 } from './board-file'
 import { senderTerminal, sendAnswer } from './answer'
+import { AttachmentStore } from './attachments'
 import { cliRunner, openWithOs, resolveOrca } from './cli'
 import { botItemUrl } from './links'
 import { langOf, translator, type Lang } from './i18n'
@@ -338,25 +339,91 @@ export default function activate(orca: OrcaWorkerApi): void {
   // in the board's own folder (removed after) and passed with --body-file.
   /** One look-up (or create) of the sending terminal at a time, so two sends never open two. */
   let sender: Promise<string> | null = null
+  /** The board folder, as the setting says now. */
+  async function boardFolder(): Promise<string> {
+    const configured = await orca.settings.get('boardFolder').catch(() => undefined)
+    return boardFolderPath({ configured: typeof configured === 'string' ? configured : undefined })
+  }
+  let filesFolder = join(boardFolderPath(), '.replies', 'files')
+  const attachments = new AttachmentStore(() => filesFolder)
+
+  // Local fork: the box's "+" uploads a picked file in base64 pieces (the frame never has its path).
+  orca.panels.handle('reply.attach', async (input) => {
+    filesFolder = join(await boardFolder(), '.replies', 'files')
+    switch (input?.op) {
+      case 'begin':
+        return { id: attachments.begin(input.name, input.size) }
+      case 'chunk':
+        attachments.chunk(input.id, input.data)
+        return { id: input.id }
+      case 'end':
+        attachments.end(input.id)
+        return { id: input.id }
+      case 'drop':
+        attachments.drop(input.id)
+        return { id: input.id }
+      default:
+        throw new CliError('reply.attach takes begin, chunk, end or drop', 'invalid_argument')
+    }
+  })
+
+  /** Sends already made (or under way) by request id: a repeat of one is never sent twice. */
+  const answered = new Map<string, { at: number; value: Promise<{ bot: string; quote: string }> }>()
+  const ANSWERED_MS = 15 * 60 * 1000
+
+  // Local fork: the box's reply goes to the item's bot as a message. The body is written to a file
+  // in the board's own folder (removed after) and passed with --body-file.
   orca.panels.handle('item.answer', async (input) => {
     const number = input?.number
     if (!Number.isSafeInteger(number) || number <= 0) {
       throw new CliError('item.answer takes a positive item number', 'invalid_argument')
     }
-    const item = (await board(true)).items.find((entry) => entry.number === number)
-    if (!item) {
-      throw new CliError(`item #${number} is not on the board`, 'not_found')
+    const requestId = typeof input.requestId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(input.requestId) ? input.requestId : null
+    for (const [id, entry] of answered) {
+      if (Date.now() - entry.at > ANSWERED_MS) {
+        answered.delete(id)
+      }
     }
-    const run = await runner()
-    // The CLI sends only from a terminal: the plugin's own, in the board's folder workspace.
-    const place = await boardWorkspace(run)
-    sender ??= senderTerminal(run, orca.storage, place.workspaceId).finally(() => {
-      sender = null
-    })
-    const from = await sender
-    await sendAnswer(run, join(place.folder, '.replies'), item, input, from)
-    orca.log(`sent a reply on item ${number} to ${item.bot.name}`)
-    return { bot: item.bot.name }
+    const earlier = requestId ? answered.get(requestId) : undefined
+    if (earlier) {
+      orca.log(`item ${number}: reply ${requestId} was already sent; not sending it again`)
+      return { ...(await earlier.value), duplicate: true }
+    }
+    const value = (async () => {
+      const run = await runner()
+      // The item as it is now (one item, not the whole board): a question answered meanwhile is refused.
+      const cachedBoard = boardRead ? await boardRead.value.catch(() => null) : null
+      const botNames = new Map((cachedBoard?.bots ?? []).map((bot) => [bot.id, bot.name]))
+      const { item } = await loadItemDetail(run, number, botNames)
+      if ((input.picks?.length ?? 0) > 0 && (item.status !== 'needs_you' || (item.question?.eventId ?? null) !== (input.questionId ?? null))) {
+        throw new CliError(t('questionGone', { n: number, status: t(`st_${item.status}` as Parameters<typeof t>[0]) }), 'stale_question')
+      }
+      filesFolder = join(await boardFolder(), '.replies', 'files')
+      const files = attachments.files(input.files)
+      // The CLI sends only from a terminal: the plugin's own, in the board's folder workspace.
+      const place = await boardWorkspace(run)
+      sender ??= senderTerminal(run, orca.storage, place.workspaceId).finally(() => {
+        sender = null
+      })
+      const from = await sender
+      const message = await sendAnswer(run, join(place.folder, '.replies'), item, input, from, files)
+      for (const id of input.files ?? []) {
+        attachments.drop(id)
+      }
+      orca.log(`sent a reply on item ${number} to ${item.bot.name}${files.length ? ` with ${files.length} file(s)` : ''}`)
+      return { bot: item.bot.name, quote: message.quote }
+    })()
+    if (requestId) {
+      answered.set(requestId, { at: Date.now(), value })
+      // A failed send may be tried again with the same id.
+      value.catch(() => answered.delete(requestId))
+    }
+    try {
+      return await value
+    } catch (error) {
+      orca.log(`reply on item ${number} failed: ${error instanceof Error ? `${(error as { code?: string }).code ?? ''} ${error.message}` : String(error)}`)
+      throw error
+    }
   })
 
   orca.panels.handle('board.takeFocus', async (input) => {

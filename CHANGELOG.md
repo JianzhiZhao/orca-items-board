@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0-local.2 (local fork)
+
+- A pressed reply says what happened right under the buttons (sending, sent, refused); a question
+  answered in Orca, or an item no longer Needs you, shows its replies as Answered, not pressable.
+  The worker reads the one item (not the whole board) before sending, and logs refusals.
+- "+" attaches files (removable chips), sent with `--file`; it no longer opens Orca and closes the
+  box. The chat link opens the item in Orca and keeps the box open.
+- No double sends: the box and Send lock while sending; each send has an id the worker never sends
+  twice; the same words again within two minutes are refused.
+- A sent reply shows as a "You (sent…)" card until the bot records it on the item; the message asks
+  the bot to record `You said in Bot Items Board: <words>` first.
+
 ## 0.3.0-local.1 (local fork)
 
 - Reply from the box: a comment box on every item, and a Needs you question's replies as buttons on

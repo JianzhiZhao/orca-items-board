@@ -161,6 +161,17 @@ const en = {
   replyWith: (v: Vars) => `Send this reply to ${v.bot}`,
   sendTo: (v: Vars) => `Send to ${v.bot}`,
   sending: 'Sending…',
+  questionGone: (v: Vars) => `#${v.n} no longer waits on this question (it is ${v.status} now): it may have been answered in Orca. The board will refresh.`,
+  answered: 'Answered',
+  sentPick: (v: Vars) => `Sent to ${v.bot}: ${v.label}`,
+  pendingWho: (v: Vars) => `You (sent to ${v.bot}, waiting for it to record)`,
+  attach: 'Attach files',
+  removeFile: (v: Vars) => `Remove ${v.name}`,
+  attachTooBig: (v: Vars) => `${v.name} is too big (at most ${v.max} MB per file, ${v.total} MB together).`,
+  attachTooMany: (v: Vars) => `At most ${v.n} files.`,
+  uploading: 'Attaching files…',
+  sendingTo: (v: Vars) => `Sending to ${v.bot}…`,
+  alreadySent: (v: Vars) => `These words were just sent to ${v.bot}; not sending them again.`,
 } satisfies Record<string, Message>
 
 export type MessageKey = keyof typeof en
@@ -290,6 +301,17 @@ const ja: Record<MessageKey, Message> = {
   replyWith: (v) => `この選択肢を ${v.bot} に送ります`,
   sendTo: (v) => `${v.bot} に送る`,
   sending: '送信中…',
+  questionGone: (v) => `#${v.n} はもうこの質問を待っていません（いまは ${v.status}）。Orca で回答済みかもしれません。ボードを更新します。`,
+  answered: '回答済み',
+  sentPick: (v) => `${v.bot} に送りました: ${v.label}`,
+  pendingWho: (v) => `あなた（${v.bot} に送信済み、記録待ち）`,
+  attach: 'ファイルを添付',
+  removeFile: (v) => `${v.name} を外す`,
+  attachTooBig: (v) => `${v.name} は大きすぎます（1 ファイル ${v.max} MB、合計 ${v.total} MB まで）。`,
+  attachTooMany: (v) => `ファイルは ${v.n} 個まで。`,
+  uploading: 'ファイルを添付しています…',
+  sendingTo: (v) => `${v.bot} に送信中…`,
+  alreadySent: (v) => `この文はさっき ${v.bot} に送りました。もう一度は送りません。`,
 }
 
 // Local fork: Traditional Chinese (zh-TW), for Orca in Chinese. Status names follow Orca's own zh-TW
@@ -417,7 +439,18 @@ const zh: Record<MessageKey, Message> = {
   position: (v) => `${v.i} / ${v.n}`,
   replyWith: (v) => `把這個選項傳給 ${v.bot}`,
   sendTo: (v) => `傳給 ${v.bot}`,
-  sending: '傳送中…'
+  sending: '傳送中…',
+  questionGone: (v) => `#${v.n} 已經不在等這個問題（現在是 ${v.status}），可能已在 Orca 回答過。看板會重新整理。`,
+  answered: '已回答',
+  sentPick: (v) => `已傳給 ${v.bot}：${v.label}`,
+  pendingWho: (v) => `你（已傳給 ${v.bot}，等待 Bot 記錄）`,
+  attach: '附加檔案',
+  removeFile: (v) => `移除 ${v.name}`,
+  attachTooBig: (v) => `${v.name} 太大（每個檔案最多 ${v.max} MB，合計最多 ${v.total} MB）。`,
+  attachTooMany: (v) => `最多 ${v.n} 個檔案。`,
+  uploading: '正在附加檔案…',
+  sendingTo: (v) => `正在傳給 ${v.bot}…`,
+  alreadySent: (v) => `這段文字剛剛已傳給 ${v.bot}，不會重複送出。`
 }
 
 const DICTS: Record<Lang, Record<MessageKey, Message>> = { en, ja, zh }
