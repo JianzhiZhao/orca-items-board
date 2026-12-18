@@ -209,14 +209,19 @@ button { font: inherit; color: inherit; }
 .f-foot { padding: 10px 16px 12px; display: grid; gap: 6px; max-height: 40vh; overflow-y: auto; }
 .f-foot[hidden] { display: none !important; }
 .qa { display: grid; gap: 7px; margin-top: 2px; }
+.qa .q:not(:first-child) { margin-top: 6px; }
 .q { font-weight: 600; }
-.opts { display: flex; flex-wrap: wrap; gap: 6px; }
-.opt { all: unset; box-sizing: border-box; cursor: pointer; font-size: 12px; background: var(--orca-background); border: 1px solid var(--orca-border); border-radius: 8px; padding: 6px 10px; display: inline-flex; gap: 6px; align-items: baseline; flex-wrap: wrap; max-width: 100%; }
+.opts { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.opt { all: unset; box-sizing: border-box; cursor: pointer; font-size: 12.5px; line-height: 1.45; background: var(--orca-background); border: 1px solid var(--orca-border); border-radius: 8px; padding: 8px 12px; display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; }
+.opt .body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.opt .label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.opt .text { overflow-wrap: anywhere; }
 .opt:hover:not(:disabled) { border-color: color-mix(in srgb, var(--orca-foreground) 35%, var(--orca-border)); }
-.opt .n { font-family: var(--orca-font-mono, monospace); font-size: 10px; color: var(--orca-muted-foreground); }
-.opt.rec { border-color: color-mix(in srgb, var(--st-needs) 70%, var(--orca-border)); }
+.opt .n { flex: none; min-width: 18px; height: 18px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; font-family: var(--orca-font-mono, monospace); font-size: 10.5px; color: var(--orca-muted-foreground); border: 1px solid var(--orca-border); margin-top: 1px; }
+.opt.rec { border: 1.5px solid var(--st-needs); background: color-mix(in srgb, var(--st-needs) 8%, var(--orca-background)); }
+.opt.rec .n { color: var(--st-needs); border-color: var(--st-needs); }
 .opt .tag { font-size: 10px; color: var(--st-needs); border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
-.opt .detail { color: var(--orca-muted-foreground); font-size: 11px; flex-basis: 100%; }
+.opt .detail { color: var(--orca-muted-foreground); font-size: 11px; overflow-wrap: anywhere; }
 .opt[aria-pressed="true"] { background: color-mix(in srgb, var(--st-needs) 22%, var(--orca-background)); border-color: var(--st-needs); }
 .opt:disabled, .free:disabled, .send:disabled { opacity: .55; cursor: not-allowed; }
 /* The comment box, pinned at the bottom: text above, "+" left, position, a round Send right. */
@@ -1545,13 +1550,19 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
         option.title = t('replyWith', { bot: item.bot.name })
         option.setAttribute('aria-pressed', sentKey === key ? 'true' : 'false')
         option.disabled = sentKey !== undefined
-        option.append(el('span', 'n', String(ordinal)), el('span', undefined, reply.label))
+        // As in Orca: one row per reply, its number on the left, the label (and "Recommended"),
+        // its detail on the next line in small type.
+        const words = el('span', 'body')
+        const head = el('span', 'label')
+        head.append(el('span', 'text', reply.label))
         if (reply.recommended) {
-          option.append(el('span', 'tag', t('recommended')))
+          head.append(el('span', 'tag', t('recommended')))
         }
+        words.append(head)
         if (reply.detail) {
-          option.append(el('span', 'detail', reply.detail))
+          words.append(el('span', 'detail', reply.detail))
         }
+        option.append(el('span', 'n', String(ordinal)), words)
         option.addEventListener('click', (event) => {
           event.stopPropagation()
           sendAnswer(item, [{ decision: decision.index, replies: [reply.index] }], '', key, reply.label)
@@ -1899,6 +1910,8 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
         }
       }
       refreshOutboxCards()
+      // The new card in view, as in Orca after sending.
+      toBottom()
     }
     renderOutboxCount()
     deliver(card)
@@ -1984,11 +1997,13 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     if (!changed) {
       return
     }
-    if (questions && current && !scrim.hidden) {
-      main.querySelector('.tl')?.replaceWith(renderTimeline(current))
-    } else {
-      refreshOutboxCards()
-    }
+    keepBottom(() => {
+      if (questions && current && !scrim.hidden) {
+        main.querySelector('.tl')?.replaceWith(renderTimeline(current))
+      } else {
+        refreshOutboxCards()
+      }
+    })
     renderOutboxCount()
     if (settled) {
       deps.afterSend?.()
@@ -2091,6 +2106,21 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
       node.remove()
     }
     timeline.append(...outboxCards(current, detailOf.get(current.number)?.value.events ?? null))
+  }
+
+  /** The box's body is scrolled to its end (within a few pixels): the newest activity is in view. */
+  const atBottom = (): boolean => body.scrollHeight - body.scrollTop - body.clientHeight < 24
+  const toBottom = (): void => {
+    body.scrollTop = body.scrollHeight
+  }
+  /** A change to the box's activity: one read at the end stays at the end (new cards in view); one
+   *  scrolled up to older activity is left where it is. */
+  function keepBottom(change: () => void): void {
+    const stick = scrim.hidden || atBottom()
+    change()
+    if (stick) {
+      toBottom()
+    }
   }
 
   /** "n sending" at the top of the board while replies are on their way. */
@@ -2334,7 +2364,8 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
 
     renderFoot(item)
     if (resetScroll) {
-      body.scrollTop = 0
+      // As in Orca: the newest activity at the bottom, in view.
+      toBottom()
     }
     const list = itemsIn(item.status)
     const at = list.findIndex((entry) => entry.number === item.number)
@@ -2359,7 +2390,7 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
       }
     }
     if (token === detailToken && current?.number === item.number) {
-      main.querySelector('.tl')?.replaceWith(renderTimeline(current))
+      keepBottom(() => main.querySelector('.tl')?.replaceWith(renderTimeline(current!)))
     }
   }
 
@@ -2372,6 +2403,8 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     opener = opener ?? cardOf(number)
     renderBox(item, true)
     scrim.hidden = false
+    // Laid out only now that it shows: to the newest activity.
+    toBottom()
     if (!wasOpen) {
       closeButton.focus()
     }
@@ -2500,7 +2533,7 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
             fUpdated.textContent = when(fresh.lastActivityAt)
           } else {
             const changed = fresh.lastEventId !== current.lastEventId
-            renderBox(fresh, false)
+            keepBottom(() => renderBox(fresh, false))
             if (changed) {
               void loadDetail(fresh)
             }

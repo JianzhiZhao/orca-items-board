@@ -253,6 +253,64 @@ test('a press is taken at once; one the outbox refuses, or whose question was an
 })
 
 
+test('replies stand one per row as in Orca: number, label, "Recommended", detail on its own line', async () => {
+  window = new Window()
+  const doc = window.document as unknown as Document
+  const board = await loadBoard(fixtureRunner(), () => 10_000)
+  view = mountBoardView(doc, { now: () => 10_000, detail: (number) => loadItemDetail(fixtureRunner(), number), answerPreview: true, answer: async () => undefined })
+  view.update(board)
+  card(doc, 7).click()
+  await settle()
+  const rows = Array.from(doc.querySelectorAll<HTMLButtonElement>('.tl .opts > .opt'))
+  assert.equal(rows.length, 4)
+  // Each row: its number first, then the words; the whole row is the button.
+  assert.deepEqual(rows.map((row) => (row.children[0]!.classList.contains('n') ? row.children[0]!.textContent : null)), ['1', '2', '3', '4'])
+  assert.ok(rows.every((row) => row.children.length === 2 && row.children[1]!.classList.contains('body')))
+  const rec = rows[1]!
+  assert.ok(rec.classList.contains('rec'))
+  assert.equal(rec.querySelector('.label .tag')?.textContent, 'Recommended')
+  assert.equal(rec.querySelector('.label .text')?.textContent, 'Wait for Monday')
+  // A detail is below the label, not beside it.
+  const withDetail = rows.find((row) => row.querySelector('.detail'))
+  if (withDetail) {
+    assert.equal(withDetail.querySelector('.body .detail')?.previousElementSibling?.className, 'label')
+  }
+  // Rows stack down the card, full width.
+  const css = doc.querySelector('style')?.textContent ?? ''
+  assert.match(css, /\.opts \{ display: flex; flex-direction: column;[^}]*width: 100%/)
+  assert.match(css, /\.opt \{[^}]*width: 100%/)
+})
+
+test('the box opens at the newest activity, and a send brings the new card into view', async () => {
+  window = new Window()
+  const doc = window.document as unknown as Document
+  const board = await loadBoard(fixtureRunner(), () => 10_000)
+  view = mountBoardView(doc, { now: () => 10_000, newId: () => 'req-s1', detail: (number) => loadItemDetail(fixtureRunner(), number), answerPreview: true, answer: () => new Promise(() => undefined) })
+  view.update(board)
+  const body = doc.querySelector<HTMLElement>('.f-body')!
+  let top = 0
+  Object.defineProperty(body, 'scrollHeight', { get: () => 1_000, configurable: true })
+  Object.defineProperty(body, 'clientHeight', { get: () => 300, configurable: true })
+  Object.defineProperty(body, 'scrollTop', { get: () => top, set: (value: number) => (top = Math.min(value, 700)), configurable: true })
+  card(doc, 7).click()
+  await settle()
+  assert.equal(top, 700)
+  // Scrolled up to read older activity: a background change leaves it there.
+  top = 100
+  view.setOutbox([{ id: 'other-0001', number: 7, bot: 'alpha', quote: 'earlier', at: 9_000, state: 'sent' }])
+  assert.equal(top, 100)
+  // A send: down to the new card.
+  const free = doc.querySelector<HTMLTextAreaElement>('.f-foot .free')!
+  free.value = 'go'
+  free.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('input'))
+  doc.querySelector<HTMLButtonElement>('.f-foot .send.round')!.click()
+  assert.equal(top, 700)
+  // At the end: a card that moves on keeps it at the end.
+  top = 690
+  view.setOutbox([{ id: 'req-s1', number: 7, bot: 'alpha', quote: 'go', at: 10_000, state: 'sent' }])
+  assert.equal(top, 700)
+})
+
 test('a question no longer waiting (answered in Orca, or the item moved on) has no buttons', async () => {
   window = new Window()
   const doc = window.document as unknown as Document

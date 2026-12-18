@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0-local.6 (local fork)
+
+- A question's replies stand one per row, full width, as in Orca: number on the left, the label
+  (with "Recommended" and a strong border on the recommended one), the detail on the next line in
+  small type; the whole row is the button. Several questions keep a group each.
+- The box opens at the newest activity (the bottom). A send or a pressed reply scrolls to the new
+  card; a card that moves on or new activity keeps the box at the bottom if it was there, and
+  leaves it alone if the owner scrolled up.
+
 ## 0.3.0-local.5 (local fork)
 
 - No waiting on a send: a reply from the box (or a pressed reply) becomes a "You" card at the end of
