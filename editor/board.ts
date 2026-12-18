@@ -213,7 +213,9 @@ if (options.source === 'demo') {
     mountBoardView(document, {
       locale,
       edits: kept.edits,
-      selectedRequest: kept.selected,
+      // Local fork: the board always opens on All, like Orca's own Items; a request chosen last time
+      // made a reopened board look like it was missing items.
+      selectedRequest: ALL,
       ...(typeof days === 'number' && days >= 0 ? { archiveAfterDays: days } : {}),
       savedText: kept.savedText,
       ...(Array.isArray(shownStatuses) ? { shownStatuses: shownStatuses.filter((status): status is ItemStatus => typeof status === 'string' && (ITEM_STATUSES as readonly string[]).includes(status)) } : {}),

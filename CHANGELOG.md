@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0-local.8 (local fork)
+
+- The board always opens on All, like Orca's own Items. It used to reopen on the request chosen
+  last time, so a board narrowed to a chat whose items were all closed (with Done and Canceled
+  hidden) looked empty while Orca listed open items.
+- A board narrowed to one request says so on the toolbar ("Only “…”", and how many of its items sit
+  in hidden columns), with "Show all" to go back to All.
+- A checked Planned gets its column even while no item is planned (it was left out whenever the
+  count was 0). Unchecked, or never picked, it still shows only when an item is planned.
+- "Items Board" on the left of the status bar opens the board. Orca has no way for a plugin to add a
+  button to the left navigation rail; this needs Orca 1.4.300 or newer (status bar alignment).
+
 ## 0.3.0-local.7 (local fork)
 
 - A comment's attachments (`orca bot item comment --file`, listed by the CLI as `data.images` with

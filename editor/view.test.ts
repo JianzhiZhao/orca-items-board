@@ -418,6 +418,43 @@ test('the shown columns: unchecked ones hide, the choice is saved, one always st
   assert.match(doc.querySelector('.req[data-req="all"]')?.textContent ?? '', /5/)
 })
 
+test('a checked Planned gets its column even with no planned item; unchecked it stays away', async () => {
+  window = new Window()
+  const doc = window.document as unknown as Document
+  const board = await loadBoard(fixtureRunner(), () => 10_000)
+  assert.equal(board.counts.planned, 0)
+  view = mountBoardView(doc, {
+    now: () => 10_000,
+    detail: () => new Promise(() => undefined),
+    shownStatuses: ['planned', 'needs_you', 'in_progress', 'waiting', 'done', 'canceled']
+  })
+  view.update(board)
+  const shownCols = () => Array.from(doc.querySelectorAll<HTMLElement>('.col')).map((col) => col.dataset.status)
+  assert.deepEqual(shownCols(), ['planned', 'needs_you', 'in_progress', 'waiting', 'done', 'canceled'])
+  const W = doc.defaultView as unknown as typeof globalThis
+  const box = doc.querySelector<HTMLInputElement>('.cols-menu input[value="planned"]')!
+  box.checked = false
+  box.dispatchEvent(new W.Event('change'))
+  assert.deepEqual(shownCols(), ['needs_you', 'in_progress', 'waiting', 'done', 'canceled'])
+  box.checked = true
+  box.dispatchEvent(new W.Event('change'))
+  assert.equal(shownCols()[0], 'planned')
+})
+
+test('a board narrowed to one request says so, counts what hidden columns hold, and goes back to All', async () => {
+  window = new Window()
+  const doc = window.document as unknown as Document
+  const board = await loadBoard(fixtureRunner(), () => 10_000)
+  view = mountBoardView(doc, { now: () => 10_000, detail: () => new Promise(() => undefined), selectedRequest: 'g:Launch', shownStatuses: ['needs_you'] })
+  view.update(board)
+  const toolbar = () => doc.querySelector('.toolbar')?.textContent ?? ''
+  assert.match(toolbar(), /Only “/)
+  assert.match(toolbar(), /in hidden columns/)
+  doc.querySelector<HTMLButtonElement>('.toolbar .scope-all')!.click()
+  assert.doesNotMatch(toolbar(), /Only “/)
+  assert.ok(doc.querySelector('.req[data-req="all"]')?.classList.contains('on'))
+})
+
 test('a question no longer waiting (answered in Orca, or the item moved on) has no buttons', async () => {
   window = new Window()
   const doc = window.document as unknown as Document

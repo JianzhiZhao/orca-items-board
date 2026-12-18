@@ -123,6 +123,8 @@ button { font: inherit; color: inherit; }
 .toolbar .needs { color: var(--st-needs); font-weight: 600; }
 .toolbar .sp { margin-left: auto; display: flex; gap: 8px; align-items: center; }
 .toolbar .err { color: var(--orca-destructive); }
+.toolbar .scope { color: var(--st-progress); font-weight: 600; }
+.toolbar .scope-all { font-size: 11px; padding: 0 6px; }
 .cols-pick { position: relative; }
 .cols-pick summary { cursor: pointer; list-style: none; border: 1px solid var(--orca-border); border-radius: 6px; padding: 2px 8px; color: var(--orca-foreground); }
 .cols-pick summary::-webkit-details-marker { display: none; }
@@ -666,10 +668,10 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
 
   /** Local fork: the status columns the owner chose to show; at least one stays. */
   const COLUMN_STATUSES: readonly ItemStatus[] = ['planned', 'needs_you', 'in_progress', 'waiting', 'done', 'canceled']
+  /** The owner picked the columns (a saved choice or a change here), not the default of all. */
+  let columnsChosen = !!deps.shownStatuses && deps.shownStatuses.some((status) => COLUMN_STATUSES.includes(status))
   const shown = new Set<ItemStatus>(
-    deps.shownStatuses && deps.shownStatuses.some((status) => COLUMN_STATUSES.includes(status))
-      ? deps.shownStatuses.filter((status) => COLUMN_STATUSES.includes(status))
-      : COLUMN_STATUSES
+    columnsChosen ? deps.shownStatuses!.filter((status) => COLUMN_STATUSES.includes(status)) : COLUMN_STATUSES
   )
   const columnsPick = el('details', 'cols-pick')
   const columnsSummary = el('summary', undefined, t('shownColumns'))
@@ -698,8 +700,10 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
             box.checked = true
             return
           }
+          columnsChosen = true
           saveShown()
           renderColumnsPick()
+          renderToolbar()
           renderBoard()
         })
         const swatch = el('span', 'sw')
@@ -721,9 +725,10 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
   }
 
   function allColumns(): Column[] {
-    // Not started first, closed last. Planned is left out while no bot has a planned Item.
+    // Not started first, closed last. Planned is left out while no bot has a planned Item, unless the
+    // owner checked it in the shown columns: a checked status always gets its column.
     const cols: Column[] = []
-    if (snapshot && snapshot.counts.planned > 0) {
+    if ((snapshot && snapshot.counts.planned > 0) || (columnsChosen && shown.has('planned'))) {
       cols.push({ status: 'planned', label: statusLabel('planned'), color: STATUS_COLOR.planned })
     }
     cols.push(
@@ -1434,13 +1439,33 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     summary.replaceChildren(
       el('span', 'needs', t('needsYouCount', { n: snapshot.counts.needs_you })),
       t('summary', { items: snapshot.items.length - archivedItems, bots: snapshot.bots.length }),
-      ...(archived.length ? [t('summaryArchived', { n: archived.length })] : [])
+      ...(archived.length ? [t('summaryArchived', { n: archived.length })] : []),
+      ...scopeNote()
     )
     const failed = snapshot.bots.filter((bot) => bot.error).map((bot) => `${bot.name}: ${bot.error}`)
     if (!errorLine.dataset.fail) {
       errorLine.textContent = hideIds([...snapshot.errors, ...failed].join(' / '))
     }
     updated.textContent = t('updated', { when: relativeTime(snapshot.fetchedAt, now()) })
+  }
+
+  /** Local fork: when the board is narrowed to one request, say so (and how many of its items sit in
+   *  hidden columns), with a way back to All: a narrowed board must not look like missing items. */
+  function scopeNote(): Node[] {
+    if (selected === ALL) {
+      return []
+    }
+    const request = requests.find((entry) => entry.id === selected)
+    const mine = visibleItems()
+    const hidden = mine.filter((item) => !columns().some((column) => column.status === item.status)).length
+    const back = el('button', 'tbtn scope-all', t('scopeAll'))
+    back.type = 'button'
+    back.addEventListener('click', () => select(ALL))
+    return [
+      el('span', 'scope', t('scopeOnly', { name: request?.name ?? selected }) + (hidden > 0 ? t('scopeHidden', { n: hidden }) : '')),
+      ' ',
+      back
+    ]
   }
 
   function block(title: string, node: Node): HTMLElement {
