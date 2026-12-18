@@ -176,6 +176,12 @@ declare module 'orca' {
       input: { botId: string; botName?: string; chatId?: string }
       output: { via: 'workspace' | 'link'; workspaceId?: string; url?: string }
     }
+    /** Local fork: shows one item in Orca's right-hand panel through `orca://bot/<botId>?botItem=<n>`
+     *  (handed to the OS). Refused when the id or number isn't safe for the URL. */
+    'item.open': { input: { botId: string; number: number }; output: { url: string } }
+    /** Local fork: sends the owner's reply to the item's bot as a message (`orca orchestration send
+     *  --to bot:<id> --item <n>`). Not a comment on the item: it changes once the bot acts. */
+    'item.answer': { input: AnswerInput; output: { bot: string } }
     /** Opens the board in Orca's main area. `needsYou`: on All with the Needs you column shown and
      *  its first card focused (no box). `next`: with the oldest Needs you item's box open. */
     'board.open': { input: { next?: boolean; needsYou?: boolean }; output: { file: string; number: number | null } }

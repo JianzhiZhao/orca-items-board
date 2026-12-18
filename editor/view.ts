@@ -30,7 +30,7 @@ export type BoardViewDeps = {
   detail: (number: number) => Promise<ItemDetail>
   /** Takes the owner to the item's bot in Orca, to answer there ("Answer in Orca ↗"). `workspace`:
    *  its Home is now in front; `link`: Orca was asked through `orca://bot/<id>`, which may not show. */
-  openBot?: (item: BoardItem) => Promise<{ via: 'workspace' | 'link' }>
+  openBot?: (item: BoardItem) => Promise<{ via: 'workspace' | 'link' | 'item' }>
   /** Sends the owner's answer from the box. Only used while the answer-in-place UI is on. */
   answer?: (item: BoardItem, input: AnswerInput) => Promise<void>
   /** Draws the answer-in-place UI even though Orca can't take the answer yet (demo and docs only). */
@@ -1289,16 +1289,49 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
 
   function renderFoot(item: BoardItem): void {
     foot.replaceChildren()
+    // Local fork: with answering on, every item has the text box (replies only for Needs you).
+    if (answerInPlace()) {
+      foot.hidden = false
+      renderAnswerInPlace(item)
+      return
+    }
     if (item.status !== 'needs_you') {
       foot.hidden = true
       return
     }
     foot.hidden = false
-    if (answerInPlace()) {
-      renderAnswerInPlace(item)
-    } else {
-      renderAnswerInOrca(item)
-    }
+    renderAnswerInOrca(item)
+  }
+
+  /** "Answer in Orca ↗": the bot's screen (or, in this fork, the item itself) in Orca. */
+  function goButton(item: BoardItem): { go: HTMLButtonElement; result: HTMLElement } {
+    const go = el('button', 'send go', t('goAnswer'))
+    go.type = 'button'
+    go.title = t('goAnswerTitle', { bot: item.bot.name })
+    const result = el('div', 'footnote')
+    result.setAttribute('role', 'status')
+    go.addEventListener('click', () => {
+      go.disabled = true
+      result.textContent = t('opening', { bot: item.bot.name })
+      deps.openBot!(item).then(
+        ({ via }) => {
+          // The bot's screen is where the answer happens now: close the box and say what to do there.
+          close()
+          noticeText.textContent =
+            via === 'item'
+              ? t('openedItem', { bot: item.bot.name, n: item.number })
+              : via === 'workspace'
+                ? t('openedGuide', { bot: item.bot.name, n: item.number })
+                : t('openedLink', { bot: item.bot.name, n: item.number })
+          notice.hidden = false
+        },
+        (error: unknown) => {
+          go.disabled = false
+          result.textContent = t('openFailed', { error: error instanceof Error ? error.message : String(error) })
+        }
+      )
+    })
+    return { go, result }
   }
 
   /** Until Orca lets a plugin answer as the owner: the questions and their replies to read, and one
@@ -1322,30 +1355,7 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
     const bar = el('div', 'footbar')
     bar.append(el('div', 'footnote', t('answerHere')))
     if (deps.openBot) {
-      const go = el('button', 'send go', t('goAnswer'))
-      go.type = 'button'
-      go.title = t('goAnswerTitle', { bot: item.bot.name })
-      const result = el('div', 'footnote')
-      result.setAttribute('role', 'status')
-      go.addEventListener('click', () => {
-        go.disabled = true
-        result.textContent = t('opening', { bot: item.bot.name })
-        deps.openBot!(item).then(
-          ({ via }) => {
-            // The bot's screen is where the answer happens now: close the box and say what to do there.
-            close()
-            noticeText.textContent =
-              via === 'workspace'
-                ? t('openedGuide', { bot: item.bot.name, n: item.number })
-                : t('openedLink', { bot: item.bot.name, n: item.number })
-            notice.hidden = false
-          },
-          (error: unknown) => {
-            go.disabled = false
-            result.textContent = t('openFailed', { error: error instanceof Error ? error.message : String(error) })
-          }
-        )
-      })
+      const { go, result } = goButton(item)
       bar.append(go)
       foot.append(bar, result)
     } else {
@@ -1358,11 +1368,12 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
   function renderAnswerInPlace(item: BoardItem): void {
     const draft = drafts.get(item.number) ?? { picks: new Map<number, Set<number>>(), text: '', sent: false }
     drafts.set(item.number, draft)
+    // Local fork: after a send the box stays ready for another message; the item itself changes
+    // only once the bot acts on it.
     if (draft.sent) {
       foot.append(el('div', 'sent', t('sent', { bot: item.bot.name })))
-      return
     }
-    const decisions = item.question?.decisions ?? []
+    const decisions = item.status === 'needs_you' ? (item.question?.decisions ?? []) : []
     let ordinal = 0
     for (const decision of decisions) {
       foot.append(el('div', 'q', decision.question))
@@ -1431,16 +1442,27 @@ export function mountBoardView(doc: Document, deps: BoardViewDeps): BoardView {
         .then(
           () => {
             draft.sent = true
+            draft.text = ''
+            draft.picks.clear()
             renderFoot(item)
           },
           (error: unknown) => {
+            // The owner's picks and words stay in the draft, to send again.
             send.disabled = false
             result.textContent = t('sendFailed', { error: error instanceof Error ? error.message : String(error) })
           }
         )
     })
     row.append(free, send)
-    foot.append(row, result)
+    const bar = el('div', 'footbar')
+    bar.append(el('div', 'footnote', t('botMessageNote', { bot: item.bot.name })))
+    if (deps.openBot) {
+      const opened = goButton(item)
+      bar.append(opened.go)
+      foot.append(row, result, bar, opened.result)
+    } else {
+      foot.append(row, result, bar)
+    }
   }
 
   function renderBox(item: BoardItem, resetScroll: boolean): void {

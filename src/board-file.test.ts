@@ -1,4 +1,5 @@
 // Where the board file goes, and which Needs you a command opens.
+import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
 import {
   BOARD_FILE_NAME,
@@ -58,9 +59,10 @@ test('an already registered local folder project is reused; git repos and remote
 })
 
 test('old board files inside checkouts are removed only when the plugin wrote them', () => {
+  // Paths are joined the platform's way (backslashes on Windows), as removeLegacyBoardFiles does.
   const files: Record<string, string> = {
-    [`/w/a/${LEGACY_BOARD_FILE}`]: BOARD_TEXT,
-    [`/w/b/${LEGACY_BOARD_FILE}`]: '{"kind":"orca-items-board","note":"changed by hand"}\n'
+    [join('/w/a', LEGACY_BOARD_FILE)]: BOARD_TEXT,
+    [join('/w/b', LEGACY_BOARD_FILE)]: '{"kind":"orca-items-board","note":"changed by hand"}\n'
   }
   const removed: string[] = []
   const dirs: string[] = []
@@ -75,9 +77,9 @@ test('old board files inside checkouts are removed only when the plugin wrote th
     remove: (p) => removed.push(p),
     removeDirIfEmpty: (p) => dirs.push(p)
   })
-  assert.deepEqual(result, [`/w/a/${LEGACY_BOARD_FILE}`])
-  assert.deepEqual(removed, [`/w/a/${LEGACY_BOARD_FILE}`])
-  assert.deepEqual(dirs, ['/w/a/.git/orca-items-board'])
+  assert.deepEqual(result, [join('/w/a', LEGACY_BOARD_FILE)])
+  assert.deepEqual(removed, [join('/w/a', LEGACY_BOARD_FILE)])
+  assert.deepEqual(dirs, [join('/w/a/.git/orca-items-board')])
 })
 
 test('the next Needs you is the one waiting longest', async () => {

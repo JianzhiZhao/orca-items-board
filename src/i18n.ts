@@ -72,7 +72,9 @@ const en = {
   openedLink: (v: Vars) =>
     `Asked Orca to open ${v.bot}. If nothing changed, choose ${v.bot} under Bots on the left, then open #${v.n} under Needs you on the right.`,
   dismiss: 'Dismiss',
-  sent: (v: Vars) => `Sent. ${v.bot} picks it up and the item moves to In progress.`,
+  sent: (v: Vars) => `Sent to ${v.bot}. The item changes only once ${v.bot} acts on it.`,
+  botMessageNote: (v: Vars) => `This goes to ${v.bot} as a message, not as a comment on the item.`,
+  openedItem: (v: Vars) => `Opened #${v.n} (${v.bot}) in Orca on the right. Answer it there.`,
   sendFailed: (v: Vars) => `Could not send: ${v.error}`,
   // Requests (the left list)
   requests: 'Requests',
@@ -186,7 +188,9 @@ const ja: Record<MessageKey, Message> = {
   openedGuide: (v) => `${v.bot} の画面を開きました。右側の Needs you で #${v.n} を開いて回答してください。`,
   openedLink: (v) => `Orca に ${v.bot} の画面を開くよう頼みました。変わらないときは、左の Bots で ${v.bot} を選び、右側の Needs you で #${v.n} を開いてください。`,
   dismiss: '閉じる',
-  sent: (v) => `送信しました。${v.bot} が受け取ると In progress に移ります。`,
+  sent: (v) => `${v.bot} に送りました。Item は ${v.bot} が対応してから更新されます。`,
+  botMessageNote: (v) => `${v.bot} へのメッセージとして送ります。Item へのコメントにはなりません。`,
+  openedItem: (v) => `#${v.n}（${v.bot}）を Orca の右側に開きました。そこで回答してください。`,
   sendFailed: (v) => `送れませんでした: ${v.error}`,
   requests: '依頼',
   allRequests: 'すべて',

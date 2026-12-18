@@ -29,6 +29,10 @@ export class CliError extends Error {
   }
 }
 
+/** Local fork: the box answers by sending the item's bot a message (src/answer.ts). */
+export const ANSWER_VIA_BOT_MESSAGE =
+  'Replies from the board go to the item\'s bot as a message (orca orchestration send --to bot:<id> --item <n>), not as a comment on the item: the item changes once the bot acts on it.'
+
 export const ANSWER_UNAVAILABLE =
   "Orca has no way yet for a plugin to answer as the owner: `orca bot item comment` only runs from a bot's own chat, and the owner's answer (bots.items.owner.comment) refuses the orca CLI. Answer in the bot's Items in Orca."
 
@@ -414,7 +418,7 @@ export async function loadBoard(run: OrcaRunner, now: () => number = Date.now): 
     chats,
     signature: signatureOf(bots, items, chats),
     errors,
-    answer: { available: false, reason: ANSWER_UNAVAILABLE }
+    answer: { available: true, reason: ANSWER_VIA_BOT_MESSAGE }
   }
 }
 

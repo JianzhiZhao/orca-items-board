@@ -1,6 +1,6 @@
 // The data layer against canned CLI output: paging, normalising, one bot failing.
 import { assert, test } from 'orca/testing'
-import { ANSWER_UNAVAILABLE, loadBoard, loadItemDetail, normaliseLink } from './board'
+import { ANSWER_VIA_BOT_MESSAGE, loadBoard, loadItemDetail, normaliseLink } from './board'
 import { fixtureRunner } from './fixtures/cli'
 
 test('reads every bot, follows the list cursor and sorts newest first', async () => {
@@ -24,7 +24,7 @@ test('reads every bot, follows the list cursor and sorts newest first', async ()
   assert.ok(calls.some((args) => args.includes('--cursor') && args.includes('2000:3')))
   assert.ok(calls.every((args) => args.at(-1) === '--json' || args.includes('--json')))
   assert.deepEqual(board.errors, [])
-  assert.deepEqual(board.answer, { available: false, reason: ANSWER_UNAVAILABLE })
+  assert.deepEqual(board.answer, { available: true, reason: ANSWER_VIA_BOT_MESSAGE })
 })
 
 test('normalises a Needs you question with its decisions', async () => {

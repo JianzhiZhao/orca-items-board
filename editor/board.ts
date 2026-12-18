@@ -205,13 +205,14 @@ if (options.source === 'demo') {
         void orca.storage.set(SELECTED_KEY, id).catch(() => undefined)
       },
       detail: (number) => orca.plugin.request('item.detail', { number }, { timeoutMs: 60_000 }),
+      // Local fork: "Answer in Orca ↗" shows the item itself in Orca's right-hand panel
+      // (`orca://bot/<id>?botItem=<n>`), and the box's reply goes to the item's bot as a message.
       openBot: async (item) => {
-        const opened = await orca.plugin.request(
-          'bot.open',
-          { botId: item.bot.id, botName: item.bot.name, ...(item.chat ? { chatId: item.chat.id } : {}) },
-          { timeoutMs: 30_000 }
-        )
-        return { via: opened.via }
+        await orca.plugin.request('item.open', { botId: item.bot.id, number: item.number }, { timeoutMs: 30_000 })
+        return { via: 'item' as const }
+      },
+      answer: async (_item, input) => {
+        await orca.plugin.request('item.answer', input, { timeoutMs: 60_000 })
       },
       openExternal: (url) => {
         void orca.shell?.openExternal(url).catch(() => undefined)

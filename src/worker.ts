@@ -2,7 +2,7 @@
 // `orca` CLI. Orca gives plugins no Item API or events, so it polls: the status bar item's
 // "Needs you n" is kept current while the plugin is enabled. Reads within a few seconds share one
 // result, and each item's history is cached by its newest event id.
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { CliError, loadBoard, loadItemDetail, type OrcaRunner } from './board'
@@ -18,7 +18,9 @@ import {
   type RepoRow,
   type Worktree
 } from './board-file'
+import { sendAnswer } from './answer'
 import { cliRunner, openWithOs, resolveOrca } from './cli'
+import { botItemUrl } from './links'
 import { langOf, translator, type Lang } from './i18n'
 import { hideIds } from './requests'
 import type { BoardItem, BoardSnapshot, ItemDetail } from './protocol'
@@ -319,6 +321,35 @@ export default function activate(orca: OrcaWorkerApi): void {
     await openWithOs(url)
     orca.log(`opened ${url}`)
     return { via: 'link' as const, url }
+  })
+
+  // Local fork: "Answer in Orca ↗" shows the item itself in Orca's right-hand panel.
+  orca.panels.handle('item.open', async ({ botId, number }) => {
+    const url = botItemUrl(botId, number)
+    if (!url) {
+      throw new CliError('item.open takes a bot id and a positive item number', 'invalid_argument')
+    }
+    await openWithOs(url)
+    orca.log(`opened ${url}`)
+    return { url }
+  })
+
+  // Local fork: the box's reply goes to the item's bot as a message. The body is written to a file
+  // in the board's own folder (removed after) and passed with --body-file.
+  orca.panels.handle('item.answer', async (input) => {
+    const number = input?.number
+    if (!Number.isSafeInteger(number) || number <= 0) {
+      throw new CliError('item.answer takes a positive item number', 'invalid_argument')
+    }
+    const item = (await board(true)).items.find((entry) => entry.number === number)
+    if (!item) {
+      throw new CliError(`item #${number} is not on the board`, 'not_found')
+    }
+    const configured = await orca.settings.get('boardFolder')
+    const folder = join(boardFolderPath({ configured: typeof configured === 'string' ? configured : undefined }), '.replies')
+    await sendAnswer(await runner(), folder, item, input)
+    orca.log(`sent a reply on item ${number} to ${item.bot.name}`)
+    return { bot: item.bot.name }
   })
 
   orca.panels.handle('board.takeFocus', async (input) => {

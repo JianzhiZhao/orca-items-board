@@ -203,7 +203,52 @@ test('the answer-in-place UI behind its flag: reply buttons, digits, free text, 
       text: 'and tag it'
     }
   ])
-  assert.match(foot.textContent ?? '', /Sent\. alpha picks it up/)
+  assert.match(foot.textContent ?? '', /Sent to alpha\./)
+})
+
+test('local fork: every item has the text box (replies only for Needs you), a failed send keeps the words', async () => {
+  window = new Window()
+  const doc = window.document as unknown as Document
+  const board = await loadBoard(fixtureRunner(), () => 10_000)
+  const sent: unknown[] = []
+  let fail = true
+  view = mountBoardView(doc, {
+    now: () => 10_000,
+    detail: () => new Promise(() => undefined),
+    openBot: async () => ({ via: 'item' as const }),
+    answer: async (_item, input) => {
+      if (fail) {
+        throw new Error('orca refused')
+      }
+      sent.push(input)
+    }
+  })
+  view.update(board)
+  // Waiting: no replies to pick, but a text box and the note that it's a message to the bot.
+  card(doc, 5).click()
+  const foot = doc.querySelector<HTMLElement>('.f-foot')!
+  assert.equal(foot.hidden, false)
+  assert.equal(foot.querySelectorAll('.opt').length, 0)
+  assert.match(foot.textContent ?? '', /goes to alpha as a message, not as a comment on the item/)
+  const free = foot.querySelector<HTMLInputElement>('.free')!
+  free.value = 'please also bump the version'
+  free.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('input', { bubbles: true }))
+  foot.querySelector<HTMLButtonElement>('.send:not(.go)')!.click()
+  await settle()
+  assert.match(foot.textContent ?? '', /Could not send: orca refused/)
+  assert.equal(foot.querySelector<HTMLInputElement>('.free')!.value, 'please also bump the version')
+  fail = false
+  foot.querySelector<HTMLButtonElement>('.send:not(.go)')!.click()
+  await settle()
+  assert.deepEqual(sent, [{ number: 5, questionId: null, picks: [], text: 'please also bump the version' }])
+  assert.match(foot.textContent ?? '', /Sent to alpha\. The item changes only once alpha acts on it\./)
+  // Ready for another message.
+  assert.equal(foot.querySelector<HTMLInputElement>('.free')!.value, '')
+  // "Answer in Orca ↗" is still there, and says the item opened in Orca.
+  foot.querySelector<HTMLButtonElement>('.send.go')!.click()
+  await settle()
+  assert.equal(scrim(doc).hidden, true)
+  assert.match(doc.querySelector('.notice.guide')?.textContent ?? '', /Opened #5 \(alpha\) in Orca on the right/)
 })
 
 test('arrows move within the column, and stop at its ends', async () => {
