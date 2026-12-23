@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0-local.9 (local fork)
+
+- Fixed: the chat name (and "Answer in Orca") did nothing. Orca runs a plugin's worker with
+  `ELECTRON_RUN_AS_NODE=1`, and the worker passed it on when it handed `orca://bot/<id>?botItem=<n>` to
+  the OS, so the Orca started by the link ran as plain Node, failed, and the running Orca never
+  heard of the link. Programs the OS opens (Orca, a document's app, the file manager) no longer
+  inherit `ELECTRON_*`, `NODE_OPTIONS` or `NODE_PATH`.
+- After a press the box no longer claims the item opened (Orca doesn't tell the plugin): it says
+  Orca was asked, and where to find the item by hand.
+
 ## 0.3.0-local.8 (local fork)
 
 - The board always opens on All, like Orca's own Items. It used to reopen on the request chosen

@@ -220,11 +220,23 @@ export function revealCommand(file: string, platform: Platform = process.platfor
   }
 }
 
+/**
+ * The environment for a program the OS opens for us (Orca itself for `orca://`, or a document's
+ * app). Orca runs plugin workers as `Orca.exe` with ELECTRON_RUN_AS_NODE=1; passed on, the Orca the
+ * link starts runs as plain Node, fails to find a module named `orca://…`, and the link is lost
+ * without a word. Other Electron apps break the same way.
+ */
+export function osEnv(deps: SystemDeps = {}): Env {
+  return Object.fromEntries(
+    Object.entries(cliEnv(deps)).filter(([name]) => !/^(ELECTRON_.*|NODE_OPTIONS|NODE_PATH)$/i.test(name))
+  )
+}
+
 /** Shows a file in its folder (Explorer, Finder, the file manager). */
 export function revealWithOs(file: string): Promise<void> {
   const [command, args] = revealCommand(file)
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true, env: cliEnv() as NodeJS.ProcessEnv })
+    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true, env: osEnv() as NodeJS.ProcessEnv })
     child.once('error', (error) => reject(new CliError(`${command}: ${error.message}`, 'open_failed')))
     child.once('spawn', () => {
       child.unref()
@@ -237,7 +249,7 @@ export function revealWithOs(file: string): Promise<void> {
 export function openWithOs(url: string): Promise<void> {
   const [command, args] = openCommand(url)
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true, env: cliEnv() as NodeJS.ProcessEnv })
+    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true, env: osEnv() as NodeJS.ProcessEnv })
     child.once('error', (error) => reject(new CliError(`${command}: ${error.message}`, 'open_failed')))
     child.once('spawn', () => {
       child.unref()

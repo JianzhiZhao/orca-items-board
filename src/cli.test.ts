@@ -1,6 +1,6 @@
 // Starting the orca CLI on each platform, with the platform swapped in.
 import { assert, test } from 'orca/testing'
-import { cliEnv, cmdLauncher, commandArgs, escapeCmdArgument, openCommand, orcaCommand, resolveOrca } from './cli'
+import { cliEnv, cmdLauncher, commandArgs, escapeCmdArgument, openCommand, osEnv, orcaCommand, resolveOrca } from './cli'
 
 const ORCA_CMD = `@echo off
 setlocal
@@ -68,6 +68,20 @@ test('Windows: APPDATA and LOCALAPPDATA are filled from the home folder when mis
   // Set ones are kept; other platforms are left alone.
   assert.equal(cliEnv({ platform: 'win32', env: { APPDATA: 'D:\\a', LOCALAPPDATA: 'D:\\l' }, home: 'C:\\Users\\u' }).APPDATA, 'D:\\a')
   assert.equal(cliEnv({ platform: 'linux', env: {}, home: '/h/u' }).APPDATA, undefined)
+})
+
+test('a program the OS opens does not inherit the worker being Orca run as Node', () => {
+  const env = { ELECTRON_RUN_AS_NODE: '1', electron_no_asar: '1', NODE_OPTIONS: '--x', PATH: 'x', ORCA_USER_DATA_PATH: 'D:\\data' }
+  for (const platform of ['win32', 'darwin', 'linux'] as const) {
+    const out = osEnv({ platform, env, home: 'C:\\Users\\u' })
+    assert.equal(Object.keys(out).some((name) => /electron|node_options/i.test(name)), false, platform)
+    assert.equal(out.PATH, 'x')
+    assert.equal(out.ORCA_USER_DATA_PATH, 'D:\\data')
+  }
+  // Windows still gets the folders a worker may lack.
+  assert.equal(osEnv({ platform: 'win32', env, home: 'C:\\Users\\u' }).APPDATA, 'C:\\Users\\u\\AppData\\Roaming')
+  // The worker's own environment is untouched.
+  assert.equal(env.ELECTRON_RUN_AS_NODE, '1')
 })
 
 test('elsewhere: the binary runs as it is; Linux finds Orca’s shim folder', () => {

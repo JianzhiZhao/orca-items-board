@@ -16,6 +16,10 @@ Orca's deep link `orca://bot/<id>` opens a bot's Home. In tests it did nothing v
 file tab such as the board was in front. A bot's Home is a folder workspace, and `orca agent
 list` gives the folder workspace of each chat.
 
+Note (local fork, 2026-12-23): on Windows with Orca 1.4.319 the link did nothing because the worker
+passed its own `ELECTRON_RUN_AS_NODE=1` to the Orca the link starts. `osEnv` in `src/cli.ts` removes
+it. The "nothing visible" tests above may have had the same cause; they were not repeated.
+
 ## Decision
 
 - The box lists the questions and their replies as text, with the recommended reply marked. It has

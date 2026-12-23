@@ -540,11 +540,15 @@ test('"+" attaches files (chips, removable) without closing the box; they go wit
   const board = await loadBoard(fixtureRunner(), () => 10_000)
   const sent: unknown[] = []
   const uploaded: string[] = []
+  const asked: number[] = []
   view = mountBoardView(doc, {
     now: () => 10_000,
     newId: () => 'req-f',
     detail: () => new Promise(() => undefined),
-    openBot: async () => ({ via: 'item' as const }),
+    openBot: async (item) => {
+      asked.push(item.number)
+      return { via: 'item' as const }
+    },
     answerPreview: true,
     attach: async (file) => {
       uploaded.push(file.name)
@@ -585,7 +589,9 @@ test('"+" attaches files (chips, removable) without closing the box; they go wit
   doc.querySelector<HTMLButtonElement>('.f-side .linkbtn.chat')!.click()
   await settle()
   assert.equal(scrim(doc).hidden, false)
-  assert.match(foot.textContent ?? '', /Opened #5 \(alpha\) in Orca on the right/)
+  // One press asks once, and the box says how to find the item if Orca shows nothing.
+  assert.deepEqual(asked, [5])
+  assert.match(foot.textContent ?? '', /Asked Orca to open #5 on the right\. Not there\? Choose alpha under Bots on the left, then the Home tab on the right, and open #5\./)
 })
 
 test('a changed poll while typing keeps the comment box itself: same text box, words, caret, focus and file input', async () => {
